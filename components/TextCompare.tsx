@@ -1570,7 +1570,6 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
         const pairedSimilarity =
           pairedMaximum === 0 ? 1 : pairedMatches / pairedMaximum;
         const shouldCompareTogether =
-          leftNonEmpty.length !== rightNonEmpty.length ||
           joinedSimilarity > pairedSimilarity + 0.12;
 
         if (shouldCompareTogether) {
