@@ -690,6 +690,28 @@ const htmlToLines = (html: string): HtmlLine[] => {
   return result;
 };
 
+const graphemeSegmenter =
+  typeof Intl !== 'undefined' && 'Segmenter' in Intl
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+const splitIntoGraphemes = (value: string): string[] => {
+  if (graphemeSegmenter) {
+    return Array.from(
+      graphemeSegmenter.segment(value),
+      (part) => part.segment
+    );
+  }
+  // Fallback for browsers without Intl.Segmenter: preserve Unicode code points.
+  return Array.from(value);
+};
+
+const escapeHtmlText = (value: string): string =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
 const tokenizeHtmlLine = (lineHtml: string): HtmlToken[] => {
   const tokens: HtmlToken[] = [];
   const tmp = document.createElement('div');
@@ -698,15 +720,12 @@ const tokenizeHtmlLine = (lineHtml: string): HtmlToken[] => {
   const walkNode = (node: Node, wrapperOpen: string, wrapperClose: string) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const textContent = node.textContent ?? '';
-      const regex = /(\S+|\s+)/g;
-      let match: RegExpExecArray | null = regex.exec(textContent);
-      while (match !== null) {
-        const word = match[0];
-        const wordHtml = wrapperOpen
-          ? `${wrapperOpen}${word}${wrapperClose}`
-          : word;
-        tokens.push({ text: word, html: wordHtml });
-        match = regex.exec(textContent);
+      for (const character of splitIntoGraphemes(textContent)) {
+        const safeCharacter = escapeHtmlText(character);
+        const characterHtml = wrapperOpen
+          ? wrapperOpen + safeCharacter + wrapperClose
+          : safeCharacter;
+        tokens.push({ text: character, html: characterHtml });
       }
     } else if (node.nodeType === Node.ELEMENT_NODE) {
       const el = node as HTMLElement;
@@ -714,10 +733,10 @@ const tokenizeHtmlLine = (lineHtml: string): HtmlToken[] => {
       const attrs = el.attributes;
       let attrStr = '';
       for (let a = 0; a < attrs.length; a++) {
-        attrStr += ` ${attrs[a].name}="${attrs[a].value}"`;
+        attrStr += ' ' + attrs[a].name + '="' + attrs[a].value + '"';
       }
-      const openTag = `<${tag}${attrStr}>`;
-      const closeTag = `</${tag}>`;
+      const openTag = '<' + tag + attrStr + '>';
+      const closeTag = '</' + tag + '>';
       const newOpen = wrapperOpen + openTag;
       const newClose = closeTag + wrapperClose;
 
@@ -731,32 +750,11 @@ const tokenizeHtmlLine = (lineHtml: string): HtmlToken[] => {
     walkNode(tmp.childNodes[c], '', '');
   }
 
-  // Merge adjacent tokens split by tag boundaries:
-  // - Adjacent whitespace tokens: concatenate to preserve total length
-  // - Adjacent non-whitespace tokens: concatenate so e.g. "word" + "." (from
-  //   <b>.</b>) becomes "word." matching the other side's single "word." token
-  const merged: HtmlToken[] = [];
-  for (const t of tokens) {
-    const prev = merged[merged.length - 1];
-    if (!prev) {
-      merged.push({ ...t });
-      continue;
-    }
-    const prevIsWs = /^\s+$/.test(prev.text);
-    const curIsWs = /^\s+$/.test(t.text);
-    if (prevIsWs === curIsWs) {
-      prev.text += t.text;
-      prev.html += t.html;
-    } else {
-      merged.push({ ...t });
-    }
-  }
+  // Keep one token per grapheme so spelling changes are highlighted locally.
+  while (tokens.length > 0 && /^[\s\u00A0]+$/.test(tokens[0].text)) tokens.shift();
+  while (tokens.length > 0 && /^[\s\u00A0]+$/.test(tokens[tokens.length - 1].text)) tokens.pop();
 
-  // Strip leading/trailing whitespace-only tokens to avoid false diffs from trailing nbsp
-  while (merged.length > 0 && /^[\s\u00A0]+$/.test(merged[0].text)) merged.shift();
-  while (merged.length > 0 && /^[\s\u00A0]+$/.test(merged[merged.length - 1].text)) merged.pop();
-
-  return merged;
+  return tokens;
 };
 
 const computeLCS = (left: string[], right: string[]): boolean[][] => {
@@ -794,6 +792,135 @@ const computeLCS = (left: string[], right: string[]): boolean[][] => {
   }
 
   return inLCS;
+};
+
+// Myers shortest-edit-path matching keeps character-level comparison fast
+// for long lines with only a few edits. Common prefixes and suffixes are
+// matched first to reduce the work for long pasted paragraphs.
+const computeCharacterLcsPairs = (
+  left: string[],
+  right: string[]
+): { oi: number; ni: number }[] => {
+  const matches: { oi: number; ni: number }[] = [];
+  let prefix = 0;
+
+  while (
+    prefix < left.length &&
+    prefix < right.length &&
+    left[prefix] === right[prefix]
+  ) {
+    matches.push({ oi: prefix, ni: prefix });
+    prefix++;
+  }
+
+  let suffix = 0;
+  while (
+    prefix + suffix < left.length &&
+    prefix + suffix < right.length &&
+    left[left.length - 1 - suffix] === right[right.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const leftEnd = left.length - suffix;
+  const rightEnd = right.length - suffix;
+  const middleLeft = leftEnd - prefix;
+  const middleRight = rightEnd - prefix;
+
+  if (middleLeft > 0 && middleRight > 0) {
+    // Bound trace memory for extremely different, very long paragraphs.
+    const maxEditDistance = Math.min(middleLeft + middleRight, 1024);
+    const offset = maxEditDistance + 1;
+    const vector = new Int32Array(maxEditDistance * 2 + 3);
+    vector.fill(-1);
+    vector[offset + 1] = 0;
+
+    const trace: Int32Array[] = [];
+    let finalDistance = -1;
+
+    for (let distance = 0; distance <= maxEditDistance; distance++) {
+      let finished = false;
+
+      for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
+        const index = offset + diagonal;
+        let x: number;
+
+        if (
+          diagonal === -distance ||
+          (diagonal !== distance && vector[index - 1] < vector[index + 1])
+        ) {
+          x = vector[index + 1];
+        } else {
+          x = vector[index - 1] + 1;
+        }
+
+        let y = x - diagonal;
+        while (
+          x < middleLeft &&
+          y < middleRight &&
+          left[prefix + x] === right[prefix + y]
+        ) {
+          x++;
+          y++;
+        }
+
+        vector[index] = x;
+        if (x >= middleLeft && y >= middleRight) {
+          finalDistance = distance;
+          finished = true;
+          break;
+        }
+      }
+
+      trace.push(vector.slice());
+      if (finished) break;
+    }
+
+    if (finalDistance >= 0) {
+      let x = middleLeft;
+      let y = middleRight;
+      const middleMatches: { oi: number; ni: number }[] = [];
+
+      for (let distance = finalDistance; distance >= 0; distance--) {
+        const currentVector = trace[distance];
+        const diagonal = x - y;
+        const index = offset + diagonal;
+        const previousDiagonal =
+          diagonal === -distance ||
+          (diagonal !== distance &&
+            currentVector[index - 1] < currentVector[index + 1])
+            ? diagonal + 1
+            : diagonal - 1;
+
+        const previousX = currentVector[offset + previousDiagonal];
+        const previousY = previousX - previousDiagonal;
+
+        while (x > previousX && y > previousY) {
+          middleMatches.push({
+            oi: prefix + x - 1,
+            ni: prefix + y - 1,
+          });
+          x--;
+          y--;
+        }
+
+        x = previousX;
+        y = previousY;
+      }
+
+      matches.push(...middleMatches.reverse());
+    }
+    // If the safety limit is reached, keep the exact common prefix/suffix.
+  }
+
+  for (let i = suffix; i > 0; i--) {
+    matches.push({
+      oi: left.length - i,
+      ni: right.length - i,
+    });
+  }
+
+  return matches;
 };
 
 const getFormattingTags = (html: string, text: string): string[] => {
@@ -846,7 +973,7 @@ const getFormattingChangeType = (
   return 'other_formatting_change';
 };
 
-const computeWordDiff = (
+const computeCharacterDiff = (
   oldLine: HtmlLine,
   newLine: HtmlLine
 ): {
@@ -857,82 +984,46 @@ const computeWordDiff = (
   const oldTokens = tokenizeHtmlLine(oldLine.html);
   const newTokens = tokenizeHtmlLine(newLine.html);
 
-  // Helper to check if a string is whitespace-only (including non-breaking spaces)
-  const isWsOnly = (s: string): boolean => /^[\s\u00A0]+$/.test(s);
+  const isWsOnly = (value: string): boolean => /^[\s\u00A0]+$/.test(value);
+  const wsLength = (value: string): number =>
+    value.replace(/\u00A0/g, ' ').length;
+  const normalizeForLCS = (value: string): string =>
+    isWsOnly(value)
+      ? ' '
+      : value.replace(/[\u200B-\u200F\u2028\u2029\uFEFF]/g, '');
 
-  const normalizeWhitespaceToken = (text: string): string =>
-    text.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ');
-
-  const wsLength = (text: string): number =>
-    text.replace(/\u00A0/g, ' ').length;
-
-  // Normalize whitespace tokens to single space for LCS alignment
-  // This prevents identical whitespace tokens from being unmatched due to LCS path ambiguity
-  const normalizeForLCS = (text: string): string =>
-    isWsOnly(text) ? ' ' : text.replace(/[\u200B-\u200F\u2028\u2029\uFEFF]/g, '');
-
-  const oldTexts = oldTokens.map((t) => normalizeForLCS(t.text));
-  const newTexts = newTokens.map((t) => normalizeForLCS(t.text));
-
+  const oldTexts = oldTokens.map((token) => normalizeForLCS(token.text));
+  const newTexts = newTokens.map((token) => normalizeForLCS(token.text));
   const m = oldTexts.length;
   const n = newTexts.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () =>
-    Array(n + 1).fill(0)
-  );
-
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (oldTexts[i - 1] === newTexts[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
-      }
-    }
-  }
 
   const oldInLCS = Array(m).fill(false);
   const newInLCS = Array(n).fill(false);
   const explanations: string[] = [];
+  const formattingPairs: { oi: number; ni: number }[] = [];
 
-  // Collect matched pairs for explanation generation
-  const matchedPairs: { oi: number; ni: number }[] = [];
-
-  let wi = m;
-  let wj = n;
-  while (wi > 0 && wj > 0) {
-    if (oldTexts[wi - 1] === newTexts[wj - 1]) {
-      // Text matches — also check if HTML matches for true "unchanged" status
-      if (oldTokens[wi - 1].html === newTokens[wj - 1].html) {
-        oldInLCS[wi - 1] = true;
-        newInLCS[wj - 1] = true;
-      } else {
-        // Formatting change — collect for explanation
-        matchedPairs.push({ oi: wi - 1, ni: wj - 1 });
-      }
-      wi--;
-      wj--;
-    } else if (dp[wi - 1][wj] > dp[wi][wj - 1]) {
-      wi--;
+  // Match individual graphemes, not whole words.
+  const lcsPairs = computeCharacterLcsPairs(oldTexts, newTexts);
+  for (const { oi, ni } of lcsPairs) {
+    if (oldTokens[oi].html === newTokens[ni].html) {
+      oldInLCS[oi] = true;
+      newInLCS[ni] = true;
     } else {
-      wj--;
+      formattingPairs.push({ oi, ni });
     }
   }
 
-  // Track change types per token for color-coded highlighting
-  const oldTokenChangeTypes: (ChangeType | undefined)[] =
-    Array(m).fill(undefined);
-  const newTokenChangeTypes: (ChangeType | undefined)[] =
-    Array(n).fill(undefined);
-  const matchedOldIndices = new Set(matchedPairs.map((p) => p.oi));
-  const matchedNewIndices = new Set(matchedPairs.map((p) => p.ni));
+  const oldTokenChangeTypes: (ChangeType | undefined)[] = Array(m).fill(undefined);
+  const newTokenChangeTypes: (ChangeType | undefined)[] = Array(n).fill(undefined);
+  const matchedOldIndices = new Set(formattingPairs.map((pair) => pair.oi));
+  const matchedNewIndices = new Set(formattingPairs.map((pair) => pair.ni));
 
-  // Set formatting change types for matched pairs
-  for (const { oi, ni } of matchedPairs) {
-    const word = oldTokens[oi].text;
-    if (isWsOnly(word)) {
-      // Compare whitespace lengths to detect genuine spacing differences
-      // Flag any genuine spacing difference (nbsp is normalized in sanitizeHtml)
-      if (Math.abs(wsLength(oldTokens[oi].text) - wsLength(newTokens[ni].text)) >= 1) {
+  // Keep formatting and whitespace changes separate from spelling changes.
+  for (const { oi, ni } of formattingPairs) {
+    const character = oldTokens[oi].text;
+
+    if (isWsOnly(character)) {
+      if (wsLength(oldTokens[oi].text) !== wsLength(newTokens[ni].text)) {
         oldTokenChangeTypes[oi] = 'spacing_change';
         newTokenChangeTypes[ni] = 'spacing_change';
       } else {
@@ -941,42 +1032,48 @@ const computeWordDiff = (
       }
       continue;
     }
-    const fmtChangeType = getFormattingChangeType(
+
+    const formattingChange = getFormattingChangeType(
       oldTokens[oi].html,
       newTokens[ni].html,
-      word
+      character
     );
-    oldTokenChangeTypes[oi] = fmtChangeType ?? 'other_formatting_change';
-    newTokenChangeTypes[ni] = fmtChangeType ?? 'other_formatting_change';
+    oldTokenChangeTypes[oi] = formattingChange ?? 'other_formatting_change';
+    newTokenChangeTypes[ni] = formattingChange ?? 'other_formatting_change';
   }
 
-  // Handle remaining unmatched whitespace tokens
-  const unmatchedOldWs: number[] = [];
-  const unmatchedNewWs: number[] = [];
-  for (let idx = 0; idx < m; idx++) {
+  // Pair unmatched spaces so spacing edits are not mistaken for spelling edits.
+  const unmatchedOldWhitespace: number[] = [];
+  const unmatchedNewWhitespace: number[] = [];
+
+  for (let index = 0; index < m; index++) {
     if (
-      !oldInLCS[idx] &&
-      !matchedOldIndices.has(idx) &&
-      isWsOnly(oldTokens[idx].text)
+      !oldInLCS[index] &&
+      !matchedOldIndices.has(index) &&
+      isWsOnly(oldTokens[index].text)
     ) {
-      unmatchedOldWs.push(idx);
+      unmatchedOldWhitespace.push(index);
     }
   }
-  for (let idx = 0; idx < n; idx++) {
+  for (let index = 0; index < n; index++) {
     if (
-      !newInLCS[idx] &&
-      !matchedNewIndices.has(idx) &&
-      isWsOnly(newTokens[idx].text)
+      !newInLCS[index] &&
+      !matchedNewIndices.has(index) &&
+      isWsOnly(newTokens[index].text)
     ) {
-      unmatchedNewWs.push(idx);
+      unmatchedNewWhitespace.push(index);
     }
   }
-  // Greedily pair remaining whitespace; compare lengths to detect spacing changes
-  const minWs = Math.min(unmatchedOldWs.length, unmatchedNewWs.length);
-  for (let k = 0; k < minWs; k++) {
-    const oi = unmatchedOldWs[k];
-    const ni = unmatchedNewWs[k];
-    if (Math.abs(wsLength(oldTokens[oi].text) - wsLength(newTokens[ni].text)) >= 1) {
+
+  const pairedWhitespace = Math.min(
+    unmatchedOldWhitespace.length,
+    unmatchedNewWhitespace.length
+  );
+  for (let index = 0; index < pairedWhitespace; index++) {
+    const oi = unmatchedOldWhitespace[index];
+    const ni = unmatchedNewWhitespace[index];
+
+    if (wsLength(oldTokens[oi].text) !== wsLength(newTokens[ni].text)) {
       oldTokenChangeTypes[oi] = 'spacing_change';
       newTokenChangeTypes[ni] = 'spacing_change';
     } else {
@@ -984,72 +1081,136 @@ const computeWordDiff = (
       newInLCS[ni] = true;
     }
   }
-  // Mark excess whitespace tokens as spacing changes
-  for (let k = minWs; k < unmatchedOldWs.length; k++) {
-    oldTokenChangeTypes[unmatchedOldWs[k]] = 'spacing_change';
+
+  for (let index = pairedWhitespace; index < unmatchedOldWhitespace.length; index++) {
+    oldTokenChangeTypes[unmatchedOldWhitespace[index]] = 'spacing_change';
   }
-  for (let k = minWs; k < unmatchedNewWs.length; k++) {
-    newTokenChangeTypes[unmatchedNewWs[k]] = 'spacing_change';
+  for (let index = pairedWhitespace; index < unmatchedNewWhitespace.length; index++) {
+    newTokenChangeTypes[unmatchedNewWhitespace[index]] = 'spacing_change';
   }
 
-  // Set text change type for unmatched non-whitespace tokens
-  for (let idx = 0; idx < m; idx++) {
+  // Every remaining unmatched non-space grapheme is a local text change.
+  for (let index = 0; index < m; index++) {
     if (
-      !oldInLCS[idx] &&
-      !matchedOldIndices.has(idx) &&
-      !isWsOnly(oldTokens[idx].text)
+      !oldInLCS[index] &&
+      !matchedOldIndices.has(index) &&
+      !isWsOnly(oldTokens[index].text)
     ) {
-      oldTokenChangeTypes[idx] = 'text_change';
+      oldTokenChangeTypes[index] = 'text_change';
     }
   }
-  for (let idx = 0; idx < n; idx++) {
+  for (let index = 0; index < n; index++) {
     if (
-      !newInLCS[idx] &&
-      !matchedNewIndices.has(idx) &&
-      !isWsOnly(newTokens[idx].text)
+      !newInLCS[index] &&
+      !matchedNewIndices.has(index) &&
+      !isWsOnly(newTokens[index].text)
     ) {
-      newTokenChangeTypes[idx] = 'text_change';
+      newTokenChangeTypes[index] = 'text_change';
     }
   }
 
-  // Generate formatting change explanations
-  for (const { oi, ni } of matchedPairs) {
-    const word = oldTokens[oi].text;
-    if (isWsOnly(word)) continue;
-    const desc = describeFormattingDiff(
-      word,
-      oldTokens[oi].html,
-      newTokens[ni].html
-    );
-    if (desc) explanations.push(desc);
+  // Merge adjacent formatting-only character edits into readable explanations.
+  const formattingRuns: {
+    lastOi: number;
+    lastNi: number;
+    changeType: ChangeType | undefined;
+    text: string;
+    oldHtml: string;
+    newHtml: string;
+  }[] = [];
+
+  for (const { oi, ni } of formattingPairs) {
+    const character = oldTokens[oi].text;
+    if (isWsOnly(character)) continue;
+
+    const changeType = oldTokenChangeTypes[oi];
+    const previous = formattingRuns[formattingRuns.length - 1];
+
+    if (
+      previous &&
+      previous.lastOi === oi - 1 &&
+      previous.lastNi === ni - 1 &&
+      previous.changeType === changeType
+    ) {
+      previous.lastOi = oi;
+      previous.lastNi = ni;
+      previous.text += character;
+      previous.oldHtml += oldTokens[oi].html;
+      previous.newHtml += newTokens[ni].html;
+    } else {
+      formattingRuns.push({
+        lastOi: oi,
+        lastNi: ni,
+        changeType,
+        text: character,
+        oldHtml: oldTokens[oi].html,
+        newHtml: newTokens[ni].html,
+      });
+    }
   }
 
-  // Generate text change explanations
-  const removedWords = oldTokens
-    .filter((_, idx) => !oldInLCS[idx])
-    .map((t) => t.text.trim())
-    .filter(
-      (w) =>
-        w.length > 0 &&
-        !matchedPairs.some((p) => oldTokens[p.oi].text.trim() === w)
+  for (const run of formattingRuns) {
+    const description = describeFormattingDiff(
+      run.text,
+      run.oldHtml,
+      run.newHtml
     );
-  const addedWords = newTokens
-    .filter((_, idx) => !newInLCS[idx])
-    .map((t) => t.text.trim())
-    .filter(
-      (w) =>
-        w.length > 0 &&
-        !matchedPairs.some((p) => newTokens[p.ni].text.trim() === w)
-    );
+    if (description) explanations.push(description);
+  }
 
-  if (removedWords.length > 0 && addedWords.length > 0) {
+  // Collect contiguous changed letters into words for easy-to-read explanations.
+  const collectChangedTextRuns = (
+    tokens: HtmlToken[],
+    inLcs: boolean[],
+    matchedIndices: Set<number>
+  ): string[] => {
+    const runs: string[] = [];
+    let current = '';
+
+    const flush = () => {
+      const value = current.trim();
+      if (value) runs.push(value);
+      current = '';
+    };
+
+    for (let index = 0; index < tokens.length; index++) {
+      if (
+        !inLcs[index] &&
+        !matchedIndices.has(index) &&
+        !isWsOnly(tokens[index].text)
+      ) {
+        current += tokens[index].text;
+      } else {
+        flush();
+      }
+    }
+
+    flush();
+    return runs;
+  };
+
+  const removedRuns = collectChangedTextRuns(
+    oldTokens,
+    oldInLCS,
+    matchedOldIndices
+  );
+  const addedRuns = collectChangedTextRuns(
+    newTokens,
+    newInLCS,
+    matchedNewIndices
+  );
+
+  const pairedChanges = Math.min(removedRuns.length, addedRuns.length);
+  for (let index = 0; index < pairedChanges; index++) {
     explanations.push(
-      `"${removedWords.join(' ')}" changed to "${addedWords.join(' ')}"`
+      '"' + removedRuns[index] + '" changed to "' + addedRuns[index] + '"'
     );
-  } else if (removedWords.length > 0) {
-    explanations.push(`"${removedWords.join(' ')}" removed`);
-  } else if (addedWords.length > 0) {
-    explanations.push(`"${addedWords.join(' ')}" added`);
+  }
+  for (let index = pairedChanges; index < removedRuns.length; index++) {
+    explanations.push('"' + removedRuns[index] + '" removed');
+  }
+  for (let index = pairedChanges; index < addedRuns.length; index++) {
+    explanations.push('"' + addedRuns[index] + '" added');
   }
 
   const buildSegments = (
@@ -1063,20 +1224,21 @@ const computeWordDiff = (
     let currentHighlighted = false;
     let currentChangeType: ChangeType | undefined = undefined;
 
-    for (let idx = 0; idx < tokens.length; idx++) {
-      const isHighlighted = !inLcs[idx];
-      const tokenChangeType = changeTypes[idx];
-      if (idx === 0) {
-        currentHighlighted = isHighlighted;
-        currentChangeType = tokenChangeType;
-        currentText = tokens[idx].text;
-        currentHtml = tokens[idx].html;
+    for (let index = 0; index < tokens.length; index++) {
+      const highlighted = !inLcs[index];
+      const changeType = changeTypes[index];
+
+      if (index === 0) {
+        currentHighlighted = highlighted;
+        currentChangeType = changeType;
+        currentText = tokens[index].text;
+        currentHtml = tokens[index].html;
       } else if (
-        isHighlighted === currentHighlighted &&
-        tokenChangeType === currentChangeType
+        highlighted === currentHighlighted &&
+        changeType === currentChangeType
       ) {
-        currentText += tokens[idx].text;
-        currentHtml += tokens[idx].html;
+        currentText += tokens[index].text;
+        currentHtml += tokens[index].html;
       } else {
         segments.push({
           text: currentText,
@@ -1084,10 +1246,10 @@ const computeWordDiff = (
           highlighted: currentHighlighted,
           changeType: currentChangeType,
         });
-        currentText = tokens[idx].text;
-        currentHtml = tokens[idx].html;
-        currentHighlighted = isHighlighted;
-        currentChangeType = tokenChangeType;
+        currentText = tokens[index].text;
+        currentHtml = tokens[index].html;
+        currentHighlighted = highlighted;
+        currentChangeType = changeType;
       }
     }
 
@@ -1182,11 +1344,7 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
       return { ...seg, html: seg.html.replace(markerRe, '<br>') };
     });
 
-  console.log('[DIFF DEBUG] pre-check:',
-    'linesAreIdentical:', linesAreIdentical,
-    'leftFullText===rightFullText:', leftFullText === rightFullText,
-    'lineStructureDiffers:', lineStructureDiffers,
-    '\nleftLines:', leftLines.length, 'rightLines:', rightLines.length);
+  
   if (
     !linesAreIdentical &&
     leftFullText === rightFullText &&
@@ -1200,21 +1358,21 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
 
     const leftJoined = joinWithMarkers(leftLines);
     const rightJoined = joinWithMarkers(rightLines);
-    const wordDiff = computeWordDiff(leftJoined, rightJoined);
+    const characterDiff = computeCharacterDiff(leftJoined, rightJoined);
 
     left.push({
       type: 'line_break_change',
       text: leftLines.map((l) => l.text).join('\n'),
       html: leftJoined.html,
       lineNumber: 1,
-      wordSegments: processSegments(wordDiff.oldSegments),
+      wordSegments: processSegments(characterDiff.oldSegments),
     });
     right.push({
       type: 'line_break_change',
       text: rightLines.map((l) => l.text).join('\n'),
       html: rightJoined.html,
       lineNumber: 1,
-      wordSegments: processSegments(wordDiff.newSegments),
+      wordSegments: processSegments(characterDiff.newSegments),
     });
 
     return { left, right, explanations };
@@ -1276,7 +1434,7 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
 
       if (isLineBreakChange) {
         // Line break change (possibly with spacing differences)
-        // Join and do word-level diff — will only highlight spacing diffs, not words
+        // Join and do character-level diff — will only highlight spacing diffs, not words
         const leftJoined: HtmlLine = {
           text: leftJoinedText,
           html: leftNonEmpty.map((c) => c.line.html).join(' '),
@@ -1285,8 +1443,8 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
           text: rightJoinedText,
           html: rightNonEmpty.map((c) => c.line.html).join(' '),
         };
-        const wordDiff = computeWordDiff(leftJoined, rightJoined);
-        const hasWordChanges = wordDiff.oldSegments.some(
+        const characterDiff = computeCharacterDiff(leftJoined, rightJoined);
+        const hasWordChanges = characterDiff.oldSegments.some(
           (s) =>
             s.changeType !== undefined &&
             s.changeType !== 'spacing_change' &&
@@ -1301,14 +1459,14 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
             text: leftJoinedText,
             html: leftJoined.html,
             lineNumber: leftChunk[0].idx + 1,
-            wordSegments: wordDiff.oldSegments,
+            wordSegments: characterDiff.oldSegments,
           });
           right.push({
             type: 'line_break_change',
             text: rightJoinedText,
             html: rightJoined.html,
             lineNumber: rightChunk[0].idx + 1,
-            wordSegments: wordDiff.newSegments,
+            wordSegments: characterDiff.newSegments,
           });
         } else if (leftJoinedText === rightJoinedText) {
           // Pure line break change — no spacing or text diffs at all
@@ -1352,18 +1510,18 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
             text: leftJoinedText,
             html: leftJoined.html,
             lineNumber: leftChunk[0].idx + 1,
-            wordSegments: wordDiff.oldSegments,
+            wordSegments: characterDiff.oldSegments,
           });
           right.push({
             type: 'line_break_change',
             text: rightJoinedText,
             html: rightJoined.html,
             lineNumber: rightChunk[0].idx + 1,
-            wordSegments: wordDiff.newSegments,
+            wordSegments: characterDiff.newSegments,
           });
         }
 
-        for (const desc of wordDiff.explanations) {
+        for (const desc of characterDiff.explanations) {
           explanations.push({
             line: leftChunk[0].idx + 1,
             description: desc,
@@ -1394,24 +1552,24 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
             const rightJoinedMis = joinWithMarkers(
               rightNonEmpty.map((c) => c.line)
             );
-            const wordDiffMis = computeWordDiff(leftJoinedMis, rightJoinedMis);
+            const characterDiffMis = computeCharacterDiff(leftJoinedMis, rightJoinedMis);
 
             left.push({
               type: 'line_break_change',
               text: leftNonEmpty.map((c) => c.line.text).join('\n'),
               html: leftJoinedMis.html,
               lineNumber: leftChunk[0].idx + 1,
-              wordSegments: processSegments(wordDiffMis.oldSegments),
+              wordSegments: processSegments(characterDiffMis.oldSegments),
             });
             right.push({
               type: 'line_break_change',
               text: rightNonEmpty.map((c) => c.line.text).join('\n'),
               html: rightJoinedMis.html,
               lineNumber: rightChunk[0].idx + 1,
-              wordSegments: processSegments(wordDiffMis.newSegments),
+              wordSegments: processSegments(characterDiffMis.newSegments),
             });
 
-            for (const desc of wordDiffMis.explanations) {
+            for (const desc of characterDiffMis.explanations) {
               explanations.push({
                 line: leftChunk[0].idx + 1,
                 description: desc,
@@ -1428,7 +1586,7 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
 
         // Interleaving walk: process lines in original chunk order,
         // emitting empties as line_break_change, pairing non-empties
-        // 1:1 for word diffs, and handling surplus lines as
+        // 1:1 for character diffs, and handling surplus lines as
         // removed/added when one side is exhausted.
         {
           let li = 0;
@@ -1475,7 +1633,7 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
               ri++;
             } else if (li < leftChunk.length && ri < rightChunk.length) {
               // Both non-empty — compare
-              const wordDiff = computeWordDiff(
+              const characterDiff = computeCharacterDiff(
                 leftChunk[li].line,
                 rightChunk[ri].line
               );
@@ -1484,16 +1642,16 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
                 text: leftChunk[li].line.text,
                 html: leftChunk[li].line.html,
                 lineNumber: leftChunk[li].idx + 1,
-                wordSegments: wordDiff.oldSegments,
+                wordSegments: characterDiff.oldSegments,
               });
               right.push({
                 type: 'modified',
                 text: rightChunk[ri].line.text,
                 html: rightChunk[ri].line.html,
                 lineNumber: rightChunk[ri].idx + 1,
-                wordSegments: wordDiff.newSegments,
+                wordSegments: characterDiff.newSegments,
               });
-              for (const desc of wordDiff.explanations) {
+              for (const desc of characterDiff.explanations) {
                 explanations.push({
                   line: leftChunk[li].idx + 1,
                   description: desc,
@@ -1619,32 +1777,27 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
       inLCS[1][ri]
     ) {
       // LCS matched but actual HTML may differ (e.g. spacing) — do token-level diff
-      console.log('[DIFF DEBUG] LCS matched li=', li, 'ri=', ri,
-        '\nleftHtml:', JSON.stringify(leftLines[li].html),
-        '\nrightHtml:', JSON.stringify(rightLines[ri].html),
-        '\nhtmlEqual:', leftLines[li].html === rightLines[ri].html);
+      
       if (stripZW(leftLines[li].html) !== stripZW(rightLines[ri].html)) {
-        const wordDiff = computeWordDiff(leftLines[li], rightLines[ri]);
-        const hasChanges = wordDiff.oldSegments.some((s) => s.highlighted);
-        console.log('[DIFF DEBUG] wordDiff hasChanges:', hasChanges,
-          '\nhighlighted old:', wordDiff.oldSegments.filter(s => s.highlighted).map(s => ({t: s.text, ct: s.changeType, h: s.html.substring(0, 50)})),
-          '\nhighlighted new:', wordDiff.newSegments.filter(s => s.highlighted).map(s => ({t: s.text, ct: s.changeType, h: s.html.substring(0, 50)})));
+        const characterDiff = computeCharacterDiff(leftLines[li], rightLines[ri]);
+        const hasChanges = characterDiff.oldSegments.some((s) => s.highlighted);
+        
         if (hasChanges) {
           left.push({
             type: 'modified',
             text: leftLines[li].text,
             html: leftLines[li].html,
             lineNumber: li + 1,
-            wordSegments: wordDiff.oldSegments,
+            wordSegments: characterDiff.oldSegments,
           });
           right.push({
             type: 'modified',
             text: rightLines[ri].text,
             html: rightLines[ri].html,
             lineNumber: ri + 1,
-            wordSegments: wordDiff.newSegments,
+            wordSegments: characterDiff.newSegments,
           });
-          for (const desc of wordDiff.explanations) {
+          for (const desc of characterDiff.explanations) {
             explanations.push({ line: li + 1, description: desc, type: 'text_change' });
           }
           li++;
@@ -1811,10 +1964,10 @@ const safeClipboardText = clipboardText;
 
 
       // DEBUG: Log clipboard contents to diagnose paste issues
-      console.log('[PASTE DEBUG] types:', Array.from(e.clipboardData.types));
-      console.log('[PASTE DEBUG] full html:', clipboardHtml);
-      console.log('[PASTE DEBUG] text:', safeClipboardText ? safeClipboardText.substring(0, 200) : '(empty)');
-      console.log('[PASTE DEBUG] rtf:', clipboardRtf ? clipboardRtf.substring(0, 1000) : '(empty)');
+      
+      
+      
+      
 
 
       // When clipboard has RTF but no HTML (VDI tools), parse RTF ourselves
@@ -1822,7 +1975,7 @@ const safeClipboardText = clipboardText;
       if (!clipboardHtml && clipboardRtf) {
         e.preventDefault();
         const rtfHtml = rtfToHtml(clipboardRtf);
-        console.log('[PASTE DEBUG] rtfToHtml result:', rtfHtml.substring(0, 500));
+        
         if (editorRef.current) {
           const editorIsEmpty = !editorRef.current.textContent?.trim();
           if (editorIsEmpty) {
@@ -1911,13 +2064,13 @@ const safeClipboardText = clipboardText;
    return out;
  });
  cleanedHtml = sanitizeHtml(spacePreserved);
- console.log('[PASTE DEBUG] html has supportFields:', /supportFields/i.test(clipboardHtml));
- console.log('[PASTE DEBUG] html has HYPERLINK:', /HYPERLINK/i.test(clipboardHtml));
- console.log('[PASTE DEBUG] html has <a tag:', /<a[\s>]/i.test(clipboardHtml));
- console.log('[PASTE DEBUG] html has underline style:', /text-decoration[^;]*underline/i.test(clipboardHtml));
- console.log('[PASTE DEBUG] sanitized has <a:', /<a[\s>]/i.test(cleanedHtml));
- console.log('[PASTE DEBUG] sanitized has <u:', /<u[\s>]/i.test(cleanedHtml));
- console.log('[PASTE DEBUG] sanitized output (first 1000):', cleanedHtml.substring(0, 1000));
+ 
+ 
+ 
+ 
+ 
+ 
+ 
  if (shouldFlattenBreaks) {
    cleanedHtml = cleanedHtml.replace(/[\r\n]+/g, ' ');
  }
@@ -2061,9 +2214,9 @@ const btnSecondary =
   "rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700";
 
   const handleCompare = useCallback(() => {
-  console.log('[COMPARE DEBUG] leftHtml:', JSON.stringify(leftHtml));
-  console.log('[COMPARE DEBUG] rightHtml:', JSON.stringify(rightHtml));
-  console.log('[COMPARE DEBUG] htmlEqual:', leftHtml === rightHtml);
+  
+  
+  
   const result = computeDiff(leftHtml, rightHtml);
 
   setDiffResult(result);
