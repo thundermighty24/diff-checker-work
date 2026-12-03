@@ -1578,14 +1578,14 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
 
           left.push({
             type: 'line_break_change',
-            text: leftNonEmpty.map((c) => c.line.text).join('\\n'),
+            text: leftNonEmpty.map((c) => c.line.text).join('\n'),
             html: leftJoinedMis.html,
             lineNumber: leftChunk[0].idx + 1,
             wordSegments: processSegments(characterDiffMis.oldSegments),
           });
           right.push({
             type: 'line_break_change',
-            text: rightNonEmpty.map((c) => c.line.text).join('\\n'),
+            text: rightNonEmpty.map((c) => c.line.text).join('\n'),
             html: rightJoinedMis.html,
             lineNumber: rightChunk[0].idx + 1,
             wordSegments: processSegments(characterDiffMis.newSegments),
