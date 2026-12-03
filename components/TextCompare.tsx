@@ -1277,8 +1277,7 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
   const leftNonEmptyLines = leftLines.filter((l) => l.text.length > 0);
   const rightNonEmptyLines = rightLines.filter((l) => l.text.length > 0);
   const stripZW = (s: string): string => s;
-  const normalizeWsGlobal = (s: string): string =>
-    stripZW(s).replace(/[\s\u00A0]+/g, ' ').trim();
+  const normalizeWsGlobal = (s: string): string => stripZW(s);
   const leftFullText = normalizeWsGlobal(
     leftNonEmptyLines.map((l) => l.text).join(' ')
   );
@@ -1419,11 +1418,9 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
         );
 
       // Normalize whitespace to detect line break changes even when spacing differs
-      const normalizeWs = (s: string): string =>
-        s.replace(/[\s\u00A0]+/g, ' ').trim();
-      const isLineBreakChange =
-        !linesMatch &&
-        normalizeWs(leftJoinedText) === normalizeWs(rightJoinedText);
+      // Only classify a line-break-only change when joined text is exactly equal.
+      // Multiple spaces, tabs and NBSPs remain real differences.
+      const isLineBreakChange = !linesMatch && leftJoinedText === rightJoinedText;
 
       if (isLineBreakChange) {
         // Line break change (possibly with spacing differences)
@@ -1917,7 +1914,8 @@ const getSegmentHighlightClass = (
 
 const renderWordSegments = (
   segments: WordSegment[],
-  side: 'left' | 'right'
+  side: 'left' | 'right',
+  showInvisible = false
 ) => {
   return segments.map((segment, idx) => {
     if (segment.highlighted) {
@@ -1925,7 +1923,7 @@ const renderWordSegments = (
         <span
           key={idx}
           className={getSegmentHighlightClass(segment.changeType, side)}
-          dangerouslySetInnerHTML={{ __html: segment.html }}
+          dangerouslySetInnerHTML={{ __html: showInvisible ? toVisibleCharacterHtml(segment.html) : segment.html }}
         />
       );
     }
@@ -1962,7 +1960,8 @@ const toVisibleCharacterHtml = (html: string): string => {
     '\u2069': '⟦PDI⟧',
     '\uFEFF': '⟦BOM⟧',
   };
-  return html.split(/(<[^>]*>)/g).map((part) => {
+  const withReturnMarkers = html.replace(/<br\s*\/?\s*>/gi, '<span class="rounded bg-fuchsia-200/80 px-1 text-[10px] font-bold text-fuchsia-950">↵ RETURN</span>');
+  return withReturnMarkers.split(/(<[^>]*>)/g).map((part) => {
     if (part.startsWith('<')) return part;
     const decoded = part.replace(/&nbsp;/gi, '\u00A0');
     return Array.from(decoded, (character) => {
@@ -2242,7 +2241,7 @@ const safeClipboardText = clipboardText;
         dir="auto"
         style={{ unicodeBidi: 'plaintext', tabSize: 4 }}
         spellCheck
-        className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto py-5 pl-16 pr-5 text-start text-sm leading-7 shadow-inner outline-none transition [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline [&_div]:m-0 [&_p]:m-0 [&_div]:min-h-7 [&_p]:min-h-7 ${isDark ? 'text-slate-100 [&_a]:text-cyan-300' : 'text-slate-800 [&_a]:text-blue-700'}`}
+        className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto whitespace-pre-wrap py-5 pl-16 pr-5 text-start text-sm leading-7 shadow-inner outline-none transition [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline [&_div]:m-0 [&_p]:m-0 [&_div]:min-h-7 [&_p]:min-h-7 ${isDark ? 'text-slate-100 [&_a]:text-cyan-300' : 'text-slate-800 [&_a]:text-blue-700'}`}
         onInput={handleInput}
         onPaste={handlePaste}
         onScroll={syncGutterScroll}
