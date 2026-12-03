@@ -1533,55 +1533,76 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
           });
         }
       } else {
-        // Check alignment for same-count case: when lines have the same
-        // count but content is split at different positions (misaligned),
-        // join with ↵ markers so line breaks are preserved alongside
-        // text changes.
-        if (leftNonEmpty.length === rightNonEmpty.length) {
-          const linesAligned = leftNonEmpty.every((c, k) => {
-            const leftWc = c.line.text.split(/\s+/).length;
-            const rightWc = rightNonEmpty[k].line.text.split(/\s+/).length;
-            const diff = Math.abs(leftWc - rightWc);
-            return diff <= 5;
+        // Compare line alignment using graphemes (user-perceived characters),
+        // not word counts. If line counts differ, or the joined paragraph has a
+        // materially stronger character match than the same-index line pairs,
+        // compare the whole changed block so spelling edits stay local.
+        const characterSimilarity = (leftText: string, rightText: string): number => {
+          const leftCharacters = splitIntoGraphemes(stripZW(leftText));
+          const rightCharacters = splitIntoGraphemes(stripZW(rightText));
+          const maxLength = Math.max(leftCharacters.length, rightCharacters.length);
+          if (maxLength === 0) return 1;
+          return computeCharacterLcsPairs(leftCharacters, rightCharacters).length / maxLength;
+        };
+
+        const leftJoinedMis = joinWithMarkers(leftNonEmpty.map((c) => c.line));
+        const rightJoinedMis = joinWithMarkers(rightNonEmpty.map((c) => c.line));
+        const joinedSimilarity = characterSimilarity(
+          leftNonEmpty.map((c) => c.line.text).join(' '),
+          rightNonEmpty.map((c) => c.line.text).join(' ')
+        );
+
+        let pairedMatches = 0;
+        let pairedMaximum = 0;
+        const pairedLineCount = Math.min(leftNonEmpty.length, rightNonEmpty.length);
+        for (let k = 0; k < pairedLineCount; k++) {
+          const leftText = stripZW(leftNonEmpty[k].line.text);
+          const rightText = stripZW(rightNonEmpty[k].line.text);
+          const leftLength = splitIntoGraphemes(leftText).length;
+          const rightLength = splitIntoGraphemes(rightText).length;
+          pairedMatches += computeCharacterLcsPairs(
+            splitIntoGraphemes(leftText),
+            splitIntoGraphemes(rightText)
+          ).length;
+          pairedMaximum += Math.max(leftLength, rightLength);
+        }
+
+        const pairedSimilarity =
+          pairedMaximum === 0 ? 1 : pairedMatches / pairedMaximum;
+        const shouldCompareTogether =
+          leftNonEmpty.length !== rightNonEmpty.length ||
+          joinedSimilarity > pairedSimilarity + 0.12;
+
+        if (shouldCompareTogether) {
+          const characterDiffMis = computeCharacterDiff(leftJoinedMis, rightJoinedMis);
+
+          left.push({
+            type: 'line_break_change',
+            text: leftNonEmpty.map((c) => c.line.text).join('\\n'),
+            html: leftJoinedMis.html,
+            lineNumber: leftChunk[0].idx + 1,
+            wordSegments: processSegments(characterDiffMis.oldSegments),
+          });
+          right.push({
+            type: 'line_break_change',
+            text: rightNonEmpty.map((c) => c.line.text).join('\\n'),
+            html: rightJoinedMis.html,
+            lineNumber: rightChunk[0].idx + 1,
+            wordSegments: processSegments(characterDiffMis.newSegments),
           });
 
-          if (!linesAligned) {
-            const leftJoinedMis = joinWithMarkers(
-              leftNonEmpty.map((c) => c.line)
-            );
-            const rightJoinedMis = joinWithMarkers(
-              rightNonEmpty.map((c) => c.line)
-            );
-            const characterDiffMis = computeCharacterDiff(leftJoinedMis, rightJoinedMis);
-
-            left.push({
-              type: 'line_break_change',
-              text: leftNonEmpty.map((c) => c.line.text).join('\n'),
-              html: leftJoinedMis.html,
-              lineNumber: leftChunk[0].idx + 1,
-              wordSegments: processSegments(characterDiffMis.oldSegments),
+          for (const desc of characterDiffMis.explanations) {
+            explanations.push({
+              line: leftChunk[0].idx + 1,
+              description: desc,
+              type: desc.includes('changed to')
+                ? 'text_change'
+                : desc.includes('added in') || desc.includes('removed in')
+                  ? 'formatting_change'
+                  : 'text_change',
             });
-            right.push({
-              type: 'line_break_change',
-              text: rightNonEmpty.map((c) => c.line.text).join('\n'),
-              html: rightJoinedMis.html,
-              lineNumber: rightChunk[0].idx + 1,
-              wordSegments: processSegments(characterDiffMis.newSegments),
-            });
-
-            for (const desc of characterDiffMis.explanations) {
-              explanations.push({
-                line: leftChunk[0].idx + 1,
-                description: desc,
-                type: desc.includes('changed to')
-                  ? 'text_change'
-                  : desc.includes('added in') || desc.includes('removed in')
-                    ? 'formatting_change'
-                    : 'text_change',
-              });
-            }
-            return;
           }
+          return;
         }
 
         // Interleaving walk: process lines in original chunk order,
