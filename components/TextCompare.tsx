@@ -1955,9 +1955,17 @@ const RichTextEditor = ({
   isDark: boolean;
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
+  const gutterRef = useRef<HTMLDivElement>(null);
   const internalHtmlRef = useRef(html);
   const initializedRef = useRef(false);
   const [isEmpty, setIsEmpty] = useState(!html);
+  const lineCount = html ? Math.max(1, htmlToLines(html).length) : 1;
+
+  const syncGutterScroll = () => {
+    if (editorRef.current && gutterRef.current) {
+      gutterRef.current.style.transform = `translateY(-${editorRef.current.scrollTop}px)`;
+    }
+  };
 
   React.useEffect(() => {
     if (!editorRef.current) return;
@@ -2186,17 +2194,30 @@ const safeClipboardText = clipboardText;
   );
 
   return (
-    <div className="relative">
+    <div className={`relative overflow-hidden rounded-2xl border shadow-inner transition focus-within:ring-2 ${isDark ? 'border-slate-700 bg-[#0b1220] focus-within:border-cyan-400 focus-within:ring-cyan-400/20' : 'border-slate-200 bg-white focus-within:border-blue-500 focus-within:ring-blue-500/15'}`}>
+      <div className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-12 overflow-hidden border-r text-right ${isDark ? 'border-slate-800 bg-slate-900/75 text-slate-500' : 'border-slate-100 bg-slate-50 text-slate-400'}`}>
+        <div ref={gutterRef} className="py-5 text-[11px] leading-7 tabular-nums">
+          {Array.from({ length: lineCount }, (_, index) => (
+            <div key={index} className="h-7 px-2">{index + 1}</div>
+          ))}
+        </div>
+      </div>
       <div
         ref={editorRef}
         contentEditable
         suppressContentEditableWarning
-        className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto rounded-2xl border p-5 text-sm leading-7 shadow-inner outline-none transition focus:ring-2 [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline ${isDark ? 'border-slate-700 bg-[#0b1220] text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:ring-cyan-400/20 [&_a]:text-cyan-300' : 'border-slate-200 bg-white text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:ring-blue-500/15 [&_a]:text-blue-700'}`}
+        role="textbox"
+        aria-multiline="true"
+        aria-label={placeholder}
+        dir="ltr"
+        spellCheck
+        className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto py-5 pl-16 pr-5 text-left text-sm leading-7 shadow-inner outline-none transition [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline [&_div]:m-0 [&_p]:m-0 [&_div]:min-h-7 [&_p]:min-h-7 ${isDark ? 'text-slate-100 [&_a]:text-cyan-300' : 'text-slate-800 [&_a]:text-blue-700'}`}
         onInput={handleInput}
         onPaste={handlePaste}
+        onScroll={syncGutterScroll}
       />
       {isEmpty && (
-        <div className="pointer-events-none absolute top-3 left-3 text-sm text-gray-400">
+        <div className={`pointer-events-none absolute left-16 top-5 text-sm leading-7 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
           {placeholder}
         </div>
       )}
