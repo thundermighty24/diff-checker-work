@@ -1,6 +1,6 @@
 import { Button, Label } from 'react-aria-components';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, Check, Copy, Eraser, FileText, Moon, PencilLine, RotateCcw, RotateCw, Sparkles, Sun } from 'lucide-react';
+import { ArrowLeftRight, Check, Copy, Eraser, Eye, EyeOff, FileText, ListChecks, Moon, PencilLine, Plus, RotateCcw, RotateCw, Sparkles, Sun, Trash2 } from 'lucide-react';
 
 type ChangeType =
   | 'text_change'
@@ -37,6 +37,17 @@ interface DiffResult {
   left: DiffLine[];
   right: DiffLine[];
   explanations: DiffExplanation[];
+}
+
+interface SavedComparison {
+  id: string;
+  formLabel: string;
+  language: string;
+  leftHtml: string;
+  rightHtml: string;
+  result: DiffResult;
+  identical: boolean;
+  createdAt: string;
 }
 
 interface HtmlLine {
@@ -523,7 +534,7 @@ const sanitizeHtml = (html: string): string => {
 
   const cleanNode = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) {
-      return (node.textContent ?? '').replace(/[ \t\r\n]+/g, ' ');
+      return (node.textContent ?? '').replace(/[\r\n]+/g, ' ');
     }
     if (node.nodeType === Node.COMMENT_NODE) {
       return '';
@@ -587,7 +598,7 @@ const sanitizeHtml = (html: string): string => {
         for (let c = 0; c < el.childNodes.length; c++) {
           const child = el.childNodes[c];
           if (child.nodeType === Node.TEXT_NODE) {
-            let t = (child.textContent ?? '').replace(/[ \t\r\n]+/g, ' ');
+            let t = (child.textContent ?? '').replace(/[\r\n]+/g, ' ');
             if (t.trim()) {
               if (isBold) t = `<b>${t}</b>`;
               if (isItalic) t = `<i>${t}</i>`;
@@ -614,40 +625,30 @@ const sanitizeHtml = (html: string): string => {
   for (let c = 0; c < tmp.childNodes.length; c++) {
     result += cleanNode(tmp.childNodes[c]);
   }
-  result = result
-    .replace(/\t/g, ' ')
-    .replace(/\u00A0/g, ' ')
-    .replace(/ {2,}/g, (match) => {
-      let out = '';
-      for (let i = 0; i < match.length; i++) {
-        out += i % 2 === 0 ? '\u00A0' : ' ';
-      }
-      return out;
-    })
-    .trim();
+  // Preserve exact tabs, repeated spaces, NBSPs and edge whitespace for strict QA.
+  result = result.replace(/\r\n?/g, '\n');
   // Collapse block markers with only whitespace between them into double <br> (empty line)
   // but keep single block markers as single <br>
   while (result.includes('\x01 \x01')) {
     result = result.split('\x01 \x01').join('\x01\x01');
   }
-  if (result.startsWith('\x01')) result = result.slice(1).trimStart();
-  if (result.endsWith('\x01')) result = result.slice(0, -1).trimEnd();
+  if (result.startsWith('\x01')) result = result.slice(1);
+  if (result.endsWith('\x01')) result = result.slice(0, -1);
   result = result.split('\x01').join('<br>');
   // Normalize spaces at formatting tag boundaries to prevent visual double-spaces
   // Move trailing space/nbsp from inside closing tag to outside
   result = result.replace(/[\s\u00A0](<\/(?:b|i|u|s|strong|em)>)/g, '$1 ');
   // Move leading space/nbsp from inside opening tag to outside
   result = result.replace(/(<(?:b|i|u|s|strong|em)>)[\s\u00A0]/g, ' $1');
-  // Collapse only runs of regular spaces (tag boundary artifacts)
-  // Intentional multi-spaces use alternating \u00A0/space pattern and won't match
-  result = result.replace(/ {2,}/g, ' ');
+  // Exact spaces are retained; the comparison engine reports spacing differences.
   return result;
 };
 
 const stripHtml = (html: string): string => {
   const tmp = document.createElement('div');
   tmp.innerHTML = html;
-  return (tmp.textContent ?? '').replace(/\u00A0/g, ' ');
+  tmp.querySelectorAll('br').forEach((lineBreak) => lineBreak.replaceWith('\n'));
+  return tmp.textContent ?? '';
 };
 
 const LINE_SPLIT_MARKER = '\x00LINE\x00';
@@ -676,7 +677,7 @@ const htmlToLines = (html: string): HtmlLine[] => {
     const clean = sanitizeHtml(part);
     return {
       html: clean,
-      text: stripHtml(clean).trim().replace(/\u00A0/g, ' '),
+      text: stripHtml(clean),
     };
   });
 
@@ -684,9 +685,6 @@ const htmlToLines = (html: string): HtmlLine[] => {
   const result: HtmlLine[] = [];
   for (const line of mapped) {
     result.push(line);
-  }
-  if (result.length > 1 && result[0].text.length === 0 && result[0].html.length === 0) {
-    result.shift();
   }
   return result;
 };
@@ -751,9 +749,7 @@ const tokenizeHtmlLine = (lineHtml: string): HtmlToken[] => {
     walkNode(tmp.childNodes[c], '', '');
   }
 
-  // Keep one token per grapheme so spelling changes are highlighted locally.
-  while (tokens.length > 0 && /^[\s\u00A0]+$/.test(tokens[0].text)) tokens.shift();
-  while (tokens.length > 0 && /^[\s\u00A0]+$/.test(tokens[tokens.length - 1].text)) tokens.pop();
+  // Keep every grapheme, including leading/trailing spaces and control characters.
 
   return tokens;
 };
@@ -986,12 +982,9 @@ const computeCharacterDiff = (
   const newTokens = tokenizeHtmlLine(newLine.html);
 
   const isWsOnly = (value: string): boolean => /^[\s\u00A0]+$/.test(value);
-  const wsLength = (value: string): number =>
-    value.replace(/\u00A0/g, ' ').length;
-  const normalizeForLCS = (value: string): string =>
-    isWsOnly(value)
-      ? ' '
-      : value.replace(/[\u200B-\u200F\u2028\u2029\uFEFF]/g, '');
+  // Strict Unicode mode: compare exact grapheme sequences without folding
+  // NBSP into spaces or discarding zero-width and bidirectional control marks.
+  const normalizeForLCS = (value: string): string => value;
 
   const oldTexts = oldTokens.map((token) => normalizeForLCS(token.text));
   const newTexts = newTokens.map((token) => normalizeForLCS(token.text));
@@ -1024,7 +1017,7 @@ const computeCharacterDiff = (
     const character = oldTokens[oi].text;
 
     if (isWsOnly(character)) {
-      if (wsLength(oldTokens[oi].text) !== wsLength(newTokens[ni].text)) {
+      if (oldTokens[oi].text !== newTokens[ni].text) {
         oldTokenChangeTypes[oi] = 'spacing_change';
         newTokenChangeTypes[ni] = 'spacing_change';
       } else {
@@ -1074,7 +1067,7 @@ const computeCharacterDiff = (
     const oi = unmatchedOldWhitespace[index];
     const ni = unmatchedNewWhitespace[index];
 
-    if (wsLength(oldTokens[oi].text) !== wsLength(newTokens[ni].text)) {
+    if (oldTokens[oi].text !== newTokens[ni].text) {
       oldTokenChangeTypes[oi] = 'spacing_change';
       newTokenChangeTypes[ni] = 'spacing_change';
     } else {
@@ -1283,8 +1276,7 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
   //    that split the comparison at the wrong points.
   const leftNonEmptyLines = leftLines.filter((l) => l.text.length > 0);
   const rightNonEmptyLines = rightLines.filter((l) => l.text.length > 0);
-  const stripZW = (s: string): string =>
-    s.replace(/[\u200B-\u200F\u2028\u2029\uFEFF]/g, '');
+  const stripZW = (s: string): string => s;
   const normalizeWsGlobal = (s: string): string =>
     stripZW(s).replace(/[\s\u00A0]+/g, ' ').trim();
   const leftFullText = normalizeWsGlobal(
@@ -1379,8 +1371,8 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
     return { left, right, explanations };
   }
 
-  const leftKeys = leftLines.map((l) => stripZW(l.text).replace(/\u00A0/g, ' ').replace(/ +/g, ' '));
-  const rightKeys = rightLines.map((l) => stripZW(l.text).replace(/\u00A0/g, ' ').replace(/ +/g, ' '));
+  const leftKeys = leftLines.map((l) => stripZW(l.text));
+  const rightKeys = rightLines.map((l) => stripZW(l.text));
   const inLCS = computeLCS(leftKeys, rightKeys);
 
   const left: DiffLine[] = [];
@@ -2366,7 +2358,7 @@ const TextCompare = () => {
       .replace(/&amp;/gi, '&')
       .replace(/&lt;/gi, '<')
       .replace(/&gt;/gi, '>');
-    return Array.from(plain).length;
+    return splitIntoGraphemes(plain).length;
   };
 
   const buttonBase =
