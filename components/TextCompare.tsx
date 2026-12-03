@@ -1,5 +1,6 @@
 import { Button, Label } from 'react-aria-components';
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeftRight, Check, Copy, Eraser, FileText, Moon, PencilLine, RotateCcw, RotateCw, Sparkles, Sun } from 'lucide-react';
 
 type ChangeType =
   | 'text_change'
@@ -1860,24 +1861,37 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
   return { left, right, explanations };
 };
 
-const getLineClassName = (type: DiffLine['type'], side: 'left' | 'right') => {
+const getLineClassName = (
+  type: DiffLine['type'],
+  side: 'left' | 'right',
+  isDark: boolean
+) => {
   if (type === 'removed') {
     return side === 'left'
-      ? 'bg-red-100 text-red-800'
-      : 'bg-red-50 text-gray-400';
+      ? isDark
+        ? 'bg-rose-950/40 text-rose-100'
+        : 'bg-rose-50 text-rose-900'
+      : isDark
+        ? 'bg-slate-900/60 text-slate-600'
+        : 'bg-slate-50 text-slate-400';
   }
   if (type === 'added') {
     return side === 'right'
-      ? 'bg-green-100 text-green-800'
-      : 'bg-green-50 text-gray-400';
+      ? isDark
+        ? 'bg-emerald-950/40 text-emerald-100'
+        : 'bg-emerald-50 text-emerald-900'
+      : isDark
+        ? 'bg-slate-900/60 text-slate-600'
+        : 'bg-slate-50 text-slate-400';
   }
   if (type === 'modified') {
     return side === 'left'
-      ? 'bg-red-50 text-red-800'
-      : 'bg-green-50 text-green-800';
-  }
-  if (type === 'line_break_change') {
-    return '';
+      ? isDark
+        ? 'bg-rose-950/25 text-rose-100'
+        : 'bg-rose-50/80 text-rose-900'
+      : isDark
+        ? 'bg-emerald-950/25 text-emerald-100'
+        : 'bg-emerald-50/80 text-emerald-900';
   }
   return '';
 };
@@ -1889,23 +1903,23 @@ const getSegmentHighlightClass = (
   const base = 'rounded-sm px-0.5';
   switch (changeType) {
     case 'text_change':
-      return `bg-amber-200 ${base}`;
+      return `bg-amber-200 text-slate-950 font-semibold ${base}`;
     case 'bold_change':
-      return `bg-blue-200 ${base}`;
+      return `bg-blue-200 text-slate-950 font-semibold ${base}`;
     case 'italic_change':
-      return `bg-purple-200 ${base}`;
+      return `bg-purple-200 text-slate-950 font-semibold ${base}`;
     case 'underline_change':
-      return `bg-cyan-200 ${base}`;
+      return `bg-cyan-200 text-slate-950 font-semibold ${base}`;
     case 'strikethrough_change':
-      return `bg-pink-200 ${base}`;
+      return `bg-pink-200 text-slate-950 font-semibold ${base}`;
     case 'spacing_change':
-  return `bg-orange-400 text-black ${base}`;
+  return `bg-orange-300 text-slate-950 font-semibold ${base}`;
     case 'line_break_change':
-      return `bg-emerald-200 ${base}`;
+      return `bg-emerald-200 text-slate-950 font-semibold ${base}`;
     case 'other_formatting_change':
-      return `bg-teal-200 ${base}`;
+      return `bg-teal-200 text-slate-950 font-semibold ${base}`;
     default:
-      return side === 'left' ? `bg-red-300 ${base}` : `bg-green-300 ${base}`;
+      return side === 'left' ? `bg-rose-300 text-slate-950 font-semibold ${base}` : `bg-emerald-300 text-slate-950 font-semibold ${base}`;
   }
 };
 
@@ -1933,10 +1947,12 @@ const RichTextEditor = ({
   html,
   onHtmlChange,
   placeholder,
+  isDark,
 }: {
   html: string;
   onHtmlChange: (newHtml: string) => void;
   placeholder: string;
+  isDark: boolean;
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const internalHtmlRef = useRef(html);
@@ -2175,7 +2191,7 @@ const safeClipboardText = clipboardText;
         ref={editorRef}
         contentEditable
         suppressContentEditableWarning
-        className="h-[500px] w-full overflow-auto rounded border border-gray-300 p-3 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none [&_a]:text-blue-600 [&_a]:underline"
+        className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto rounded-2xl border p-5 text-sm leading-7 shadow-inner outline-none transition focus:ring-2 [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline ${isDark ? 'border-slate-700 bg-[#0b1220] text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:ring-cyan-400/20 [&_a]:text-cyan-300' : 'border-slate-200 bg-white text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:ring-blue-500/15 [&_a]:text-blue-700'}`}
         onInput={handleInput}
         onPaste={handlePaste}
       />
@@ -2193,15 +2209,59 @@ const TextCompare = () => {
   const [rightHtml, setRightHtml] = useState('');
   const [history, setHistory] = useState<{ left: string; right: string }[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
+  const [diffResult, setDiffResult] = useState<DiffResult | null>(null);
+  const [isEditing, setIsEditing] = useState(true);
+  const [isIdentical, setIsIdentical] = useState(false);
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+
+  useEffect(() => {
+    try {
+      const savedTheme = window.localStorage.getItem('diff-checker-theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') setTheme(savedTheme);
+    } catch {
+      // The app still works normally when browser storage is unavailable.
+    }
+  }, []);
+
+  const isDark = theme === 'dark';
+  const pageSurface = isDark
+    ? 'bg-[#080d18] text-slate-100'
+    : 'bg-slate-100 text-slate-900';
+  const cardSurface = isDark
+    ? 'border-slate-800 bg-[#111a2a] shadow-[0_18px_55px_rgba(0,0,0,0.22)]'
+    : 'border-slate-200 bg-white shadow-[0_18px_55px_rgba(15,23,42,0.06)]';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+  const labelText = isDark ? 'text-slate-200' : 'text-slate-700';
+
+  const toggleTheme = () => {
+    setTheme((current) => {
+      const next = current === 'dark' ? 'light' : 'dark';
+      try {
+        window.localStorage.setItem('diff-checker-theme', next);
+      } catch {
+        // Theme switching remains available for this session.
+      }
+      return next;
+    });
+  };
+
+  const saveHistory = (left: string, right: string) => {
+    const newHistory = history.slice(0, historyIndex + 1);
+    newHistory.push({ left, right });
+    setHistory(newHistory);
+    setHistoryIndex(newHistory.length - 1);
+  };
+
   const handleUndo = () => {
     if (historyIndex > 0) {
       const prev = history[historyIndex - 1];
       setLeftHtml(prev.left);
       setRightHtml(prev.right);
       setHistoryIndex(historyIndex - 1);
+      setDiffResult(null);
+      setIsEditing(true);
     }
   };
-
 
   const handleRedo = () => {
     if (historyIndex < history.length - 1) {
@@ -2209,254 +2269,339 @@ const TextCompare = () => {
       setLeftHtml(next.left);
       setRightHtml(next.right);
       setHistoryIndex(historyIndex + 1);
+      setDiffResult(null);
+      setIsEditing(true);
     }
   };
-  const [diffResult, setDiffResult] = useState<DiffResult | null>(null);
-  const [isEditing, setIsEditing] = useState(true);
-  const [isIdentical, setIsIdentical] = useState(false);
-  const saveHistory = (left: string, right: string) => {
-  const newHistory = history.slice(0, historyIndex + 1);
-
-  newHistory.push({ left, right });
-
-  setHistory(newHistory);
-  setHistoryIndex(newHistory.length - 1);
-};
-
-
-  const btnPrimary =
-"rounded-md bg-green-600 px-6 py-2 text-sm font-semibold text-white hover:bg-green-700";
-
-const btnDanger =
-  "rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700";
-
-const btnSecondary =
-  "rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700";
 
   const handleCompare = useCallback(() => {
-  
-  
-  
-  const result = computeDiff(leftHtml, rightHtml);
+    if (!leftHtml.trim() || !rightHtml.trim()) return;
+    const result = computeDiff(leftHtml, rightHtml);
+    setDiffResult(result);
+    setIsEditing(false);
 
-  setDiffResult(result);
-  setIsEditing(false);
-
-  const identical =
-    result.left.every((l) => l.type === "unchanged") &&
-    result.right.every((l) => l.type === "unchanged");
-
-  setIsIdentical(identical);
-}, [leftHtml, rightHtml]);
+    const identical =
+      result.left.every((line) => line.type === 'unchanged') &&
+      result.right.every((line) => line.type === 'unchanged');
+    setIsIdentical(identical);
+  }, [leftHtml, rightHtml]);
 
   const handleClearAll = useCallback(() => {
-  setLeftHtml("");
-  setRightHtml("");
-  setDiffResult(null);
-  setIsEditing(true);
-  setIsIdentical(false);
-}, []);
+    setLeftHtml('');
+    setRightHtml('');
+    setDiffResult(null);
+    setIsEditing(true);
+    setIsIdentical(false);
+    setHistory([]);
+    setHistoryIndex(-1);
+  }, []);
 
   const handleEditTexts = useCallback(() => {
-  setIsEditing(true);
-  setDiffResult(null);
-  setIsIdentical(false);
-}, []);
+    setIsEditing(true);
+    setDiffResult(null);
+    setIsIdentical(false);
+  }, []);
 
   const handleSwitchTexts = useCallback(() => {
     const tmpLeft = leftHtml;
     setLeftHtml(rightHtml);
     setRightHtml(tmpLeft);
     setDiffResult(null);
-  }, [leftHtml, rightHtml]);
+    setIsIdentical(false);
+    saveHistory(rightHtml, tmpLeft);
+  }, [leftHtml, rightHtml, history, historyIndex]);
 
   const handleLeftHtmlChange = useCallback((newHtml: string) => {
-  setLeftHtml(newHtml);
-  saveHistory(newHtml, rightHtml);
-}, [rightHtml, history, historyIndex]);
+    setLeftHtml(newHtml);
+    saveHistory(newHtml, rightHtml);
+  }, [rightHtml, history, historyIndex]);
 
   const handleRightHtmlChange = useCallback((newHtml: string) => {
-  setRightHtml(newHtml);
-  saveHistory(leftHtml, newHtml);
-}, [leftHtml, history, historyIndex]);
+    setRightHtml(newHtml);
+    saveHistory(leftHtml, newHtml);
+  }, [leftHtml, history, historyIndex]);
 
-  const renderDiffPanel = (lines: DiffLine[], side: 'left' | 'right') => {
-    return (
-      <div className="overflow-auto rounded border border-gray-200 bg-white text-sm [&_a]:text-blue-600 [&_a]:underline">
-        {lines.map((line, index) => (
-          <div
-            key={`${side}-${index}`}
-            className={`flex min-h-[24px] border-b border-gray-100 ${getLineClassName(line.type, side)}${line.type === 'line_break_change' && !line.text ? 'bg-emerald-50' : ''}`}
-          >
-            <span className="w-10 shrink-0 border-r border-gray-200 bg-gray-50 px-2 py-0.5 text-right text-xs text-gray-400 select-none">
-              {line.lineNumber ?? ''}
-            </span>
-            <span className="px-2 py-0.5 break-all whitespace-pre-wrap">
-              {(line.type === 'modified' ||
-                line.type === 'line_break_change') &&
-              line.wordSegments ? (
-                renderWordSegments(line.wordSegments, side)
-              ) : (
-                <span dangerouslySetInnerHTML={{ __html: line.html }} />
-              )}
-            </span>
-          </div>
-        ))}
-      </div>
-    );
+  const handleCopyText = useCallback(async (html: string) => {
+    const plainText = stripHtml(html);
+    try {
+      await navigator.clipboard.writeText(plainText);
+    } catch {
+      const textArea = document.createElement('textarea');
+      textArea.value = plainText;
+      textArea.style.position = 'fixed';
+      textArea.style.opacity = '0';
+      document.body.appendChild(textArea);
+      textArea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textArea);
+    }
+  }, []);
+
+  const getCharacterCount = (html: string) => {
+    const plain = html
+      .replace(/<br\s*\/?\s*>/gi, '\n')
+      .replace(/<[^>]*>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>');
+    return Array.from(plain).length;
   };
+
+  const buttonBase =
+    'inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-40';
+  const btnPrimary =
+    buttonBase + ' bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-lg shadow-emerald-950/20 hover:-translate-y-0.5 hover:from-emerald-400 hover:to-teal-400';
+  const btnSecondary = buttonBase + (isDark
+    ? ' border border-slate-700 bg-slate-800/80 text-slate-100 hover:border-slate-500 hover:bg-slate-700'
+    : ' border border-slate-200 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50');
+  const btnDanger = buttonBase + (isDark
+    ? ' border border-rose-900/70 bg-rose-950/50 text-rose-200 hover:bg-rose-900/70'
+    : ' border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100');
+
+  const renderDiffPanel = (lines: DiffLine[], side: 'left' | 'right') => (
+    <div className={`max-h-[62vh] min-h-[280px] overflow-auto rounded-2xl border text-sm shadow-inner ${isDark ? 'border-slate-700 bg-[#0b1220] text-slate-100' : 'border-slate-200 bg-white text-slate-800'}`}>
+      {lines.map((line, index) => (
+        <div
+          key={`${side}-${index}`}
+          className={`flex min-h-[34px] border-b last:border-b-0 ${isDark ? 'border-slate-800' : 'border-slate-100'} ${getLineClassName(line.type, side, isDark)} ${line.type === 'line_break_change' && !line.text ? (isDark ? 'bg-emerald-950/30' : 'bg-emerald-50') : ''}`}
+        >
+          <span className={`w-11 shrink-0 border-r px-2 py-1.5 text-right text-[11px] tabular-nums select-none ${isDark ? 'border-slate-800 bg-slate-900/70 text-slate-500' : 'border-slate-200 bg-slate-50 text-slate-400'}`}>
+            {line.lineNumber ?? ''}
+          </span>
+          <span className="min-w-0 flex-1 px-3 py-1.5 break-words whitespace-pre-wrap leading-6">
+            {(line.type === 'modified' || line.type === 'line_break_change') && line.wordSegments
+              ? renderWordSegments(line.wordSegments, side)
+              : <span dangerouslySetInnerHTML={{ __html: line.html }} />}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
 
   const renderStats = () => {
     if (!diffResult) return null;
+    const addedCount = diffResult.right.filter((line) => line.type === 'added').length;
+    const removedCount = diffResult.left.filter((line) => line.type === 'removed').length;
+    const modifiedCount = diffResult.left.filter((line) => line.type === 'modified' || line.type === 'line_break_change').length;
+    const unchangedCount = diffResult.left.filter((line) => line.type === 'unchanged').length;
 
-    const addedCount = diffResult.right.filter(
-      (l) => l.type === 'added'
-    ).length;
-    const removedCount = diffResult.left.filter(
-      (l) => l.type === 'removed'
-    ).length;
-    const modifiedCount = diffResult.left.filter(
-      (l) => l.type === 'modified' || l.type === 'line_break_change'
-    ).length;
-    const unchangedCount = diffResult.left.filter(
-      (l) => l.type === 'unchanged'
-    ).length;
-
+    const statClass = 'rounded-full px-3 py-1.5 text-xs font-semibold';
     return (
-      <div className="flex gap-4 text-sm">
-        <span className="text-green-700">+ {addedCount} added</span>
-        <span className="text-red-700">- {removedCount} removed</span>
-        <span className="text-yellow-700">~ {modifiedCount} modified</span>
-        <span className="text-gray-500">{unchangedCount} unchanged</span>
+      <div className={`flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between ${cardSurface}`}>
+        <div>
+          <p className={`text-sm font-bold ${labelText}`}>Comparison summary</p>
+          <p className={`mt-0.5 text-xs ${mutedText}`}>A quick overview of the differences found</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <span className={`${statClass} ${isDark ? 'bg-emerald-400/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>+ {addedCount} added</span>
+          <span className={`${statClass} ${isDark ? 'bg-rose-400/10 text-rose-300' : 'bg-rose-50 text-rose-700'}`}>− {removedCount} removed</span>
+          <span className={`${statClass} ${isDark ? 'bg-amber-400/10 text-amber-300' : 'bg-amber-50 text-amber-700'}`}>~ {modifiedCount} modified</span>
+          <span className={`${statClass} ${isDark ? 'bg-slate-700 text-slate-300' : 'bg-slate-100 text-slate-600'}`}>{unchangedCount} unchanged</span>
+        </div>
       </div>
     );
   };
 
   const renderChangeLegend = () => {
     if (!diffResult) return null;
+    const legendItems = [
+      ['bg-amber-200', 'Text / letter change'],
+      ['bg-blue-200', 'Bold change'],
+      ['bg-purple-200', 'Italic change'],
+      ['bg-cyan-200', 'Underline change'],
+      ['bg-orange-300', 'Spacing change'],
+      ['bg-emerald-200', 'Line break change'],
+      ['bg-emerald-300', 'Line added'],
+      ['bg-rose-300', 'Line removed'],
+    ];
     return (
-      <div className="flex flex-wrap gap-4 text-xs text-gray-600">
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-3 w-3 rounded-sm border border-amber-300 bg-amber-200" />
-          Text change
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-3 w-3 rounded-sm border border-blue-300 bg-blue-200" />
-          Bold change
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-3 w-3 rounded-sm border border-purple-300 bg-purple-200" />
-          Italic change
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-3 w-3 rounded-sm border border-cyan-300 bg-cyan-200" />
-          Underline change
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-3 w-3 rounded-sm border border-gray-400 bg-orange-400" />
-          Spacing change
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-3 w-3 rounded-sm border border-emerald-300 bg-emerald-200" />
-          Line break change
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-3 w-3 rounded-sm border border-green-300 bg-green-100" />
-          Line added
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-3 w-3 rounded-sm border border-red-300 bg-red-100" />
-          Line removed
-        </span>
+      <div className={`flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border px-4 py-3 text-xs ${isDark ? 'border-slate-800 bg-[#111a2a] text-slate-400' : 'border-slate-200 bg-white text-slate-500'}`}>
+        <span className={`font-bold uppercase tracking-[0.14em] ${mutedText}`}>Change legend</span>
+        {legendItems.map(([color, label]) => (
+          <span key={label} className="flex items-center gap-2">
+            <span className={`h-2.5 w-2.5 rounded-sm ${color}`} />
+            {label}
+          </span>
+        ))}
       </div>
     );
   };
 
   return (
-    <div className="flex flex-col gap-4 p-10">
-      {!isEditing && isIdentical && (
-  <div className="flex justify-center">
-    <div className="rounded bg-green-500 px-4 py-1 text-white text-sm font-medium">
-      The two texts are identical!
-    </div>
-  </div>
-)}
-      <div className="grid grid-cols-3 items-center gap-2">
-
-  {/* LEFT SIDE */}
-  <div className="flex gap-2">
-    {!isEditing && (
-      <Button onPress={handleEditTexts} className={btnSecondary}>
-        Edit texts
-      </Button>
-    )}
-  </div>
-  {/* CENTER */}
-  <div className="flex justify-center">
-    <Button onPress={handleCompare} className={btnPrimary}>
-      Compare
-    </Button>
-  </div>
-        {/* RIGHT SIDE */}
-  <div className="flex justify-end items-center gap-3">
-    <Button onPress={handleUndo} className={btnSecondary}>
-      Undo
-    </Button>
-
-    <Button onPress={handleRedo} className={btnSecondary}>
-      Redo
-    </Button>
-
-    <Button onPress={handleClearAll} className={btnDanger}>
-      Clear all
-    </Button>
-  </div>
-
-</div>
-
-      {isEditing ? (
-        <div className="grid grid-cols-2 gap-4">
-          <div className="flex flex-col gap-1">
-            <Label className="text-sm font-medium">
-              Original Text
-            </Label>
-            <RichTextEditor
-              html={leftHtml}
-              onHtmlChange={handleLeftHtmlChange}
-              placeholder="Paste original text here..."
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <Label className="text-sm font-medium">
-              Changed Text
-            </Label>
-            <RichTextEditor
-              html={rightHtml}
-              onHtmlChange={handleRightHtmlChange}
-              placeholder="Paste changed text here..."
-            />
-          </div>
-        </div>
-      ) : diffResult ? (
-        <>
-          <div className="grid grid-cols-2 gap-4">
-            <div className="flex flex-col gap-1">
-              <Label className="text-sm font-medium">
-                Original Text
-              </Label>
-              {renderDiffPanel(diffResult.left, 'left')}
+    <main
+      className={`min-h-screen w-full transition-colors duration-300 ${pageSurface}`}
+      onKeyDown={(event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+          event.preventDefault();
+          handleCompare();
+        }
+      }}
+    >
+      <div className="mx-auto flex w-full max-w-[1680px] flex-col gap-6 px-4 py-5 sm:px-6 sm:py-7 lg:px-10 lg:py-9">
+        <header className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-4">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400 via-blue-500 to-violet-600 text-white shadow-lg shadow-blue-950/30">
+              <Sparkles size={22} strokeWidth={2.2} />
             </div>
-            <div className="flex flex-col gap-1">
-              <Label className="text-sm font-medium">
-                Changed Text
-              </Label>
-              {renderDiffPanel(diffResult.right, 'right')}
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className={`text-[10px] font-bold uppercase tracking-[0.24em] ${isDark ? 'text-cyan-300' : 'text-blue-600'}`}>Precision workspace</p>
+                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${isDark ? 'bg-emerald-400/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>Ready</span>
+              </div>
+              <h1 className="mt-1 text-2xl font-black tracking-tight sm:text-3xl">
+                Diff Checker <span className={`font-semibold ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>Studio</span>
+              </h1>
+              <p className={`mt-1 text-xs sm:text-sm ${mutedText}`}>Review every detail. Spot exact changes with confidence.</p>
             </div>
           </div>
-          {renderChangeLegend()}
-        </>
-      ) : null}
-    </div>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className={`inline-flex items-center justify-center gap-2 self-start rounded-xl border px-4 py-2.5 text-sm font-semibold shadow-sm transition hover:-translate-y-0.5 sm:self-auto ${isDark ? 'border-slate-700 bg-slate-800/80 text-slate-100 hover:bg-slate-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
+            aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {isDark ? <Sun size={16} /> : <Moon size={16} />}
+            {isDark ? 'Light mode' : 'Dark mode'}
+          </button>
+        </header>
+
+        <section className={`rounded-2xl border p-3 shadow-xl sm:p-4 ${cardSurface}`}>
+          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button onPress={handleCompare} className={btnPrimary} isDisabled={!leftHtml.trim() || !rightHtml.trim()}>
+                <FileText size={16} />
+                Compare texts
+                <span className="hidden rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] font-bold sm:inline">Ctrl ↵</span>
+              </Button>
+              {isEditing && (
+                <Button onPress={handleSwitchTexts} className={btnSecondary} isDisabled={!leftHtml && !rightHtml}>
+                  <ArrowLeftRight size={15} />
+                  Swap texts
+                </Button>
+              )}
+              {!isEditing && (
+                <Button onPress={handleEditTexts} className={btnSecondary}>
+                  <PencilLine size={15} />
+                  Edit texts
+                </Button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button onPress={handleUndo} className={btnSecondary} isDisabled={historyIndex <= 0}>
+                <RotateCcw size={15} />
+                Undo
+              </Button>
+              <Button onPress={handleRedo} className={btnSecondary} isDisabled={historyIndex < 0 || historyIndex >= history.length - 1}>
+                <RotateCw size={15} />
+                Redo
+              </Button>
+              <Button onPress={handleClearAll} className={btnDanger} isDisabled={!leftHtml && !rightHtml && !diffResult}>
+                <Eraser size={15} />
+                Clear all
+              </Button>
+            </div>
+          </div>
+        </section>
+
+        {!isEditing && isIdentical && (
+          <div className={`flex items-center gap-3 rounded-2xl border px-4 py-3 ${isDark ? 'border-emerald-800/70 bg-emerald-950/30 text-emerald-200' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/15"><Check size={17} /></span>
+            <div>
+              <p className="text-sm font-bold">The two texts are identical</p>
+              <p className="text-xs opacity-75">No text or formatting differences were found.</p>
+            </div>
+          </div>
+        )}
+
+        {isEditing ? (
+          <section className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <span className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-black ${isDark ? 'bg-blue-400/10 text-blue-300' : 'bg-blue-50 text-blue-700'}`}>01</span>
+                  <div>
+                    <Label className={`block text-sm font-bold ${labelText}`}>Original text</Label>
+                    <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getCharacterCount(leftHtml).toLocaleString()} characters</p>
+                  </div>
+                </div>
+                <Button onPress={() => void handleCopyText(leftHtml)} className={btnSecondary} isDisabled={!leftHtml}>
+                  <Copy size={14} /> Copy
+                </Button>
+              </div>
+              <RichTextEditor
+                html={leftHtml}
+                onHtmlChange={handleLeftHtmlChange}
+                placeholder="Paste or type the original text here..."
+                isDark={isDark}
+              />
+              <p className={`mt-3 text-[11px] ${mutedText}`}>Paste from Word or your source document. Supported text formatting is preserved.</p>
+            </div>
+
+            <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <span className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-black ${isDark ? 'bg-emerald-400/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>02</span>
+                  <div>
+                    <Label className={`block text-sm font-bold ${labelText}`}>Changed text</Label>
+                    <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getCharacterCount(rightHtml).toLocaleString()} characters</p>
+                  </div>
+                </div>
+                <Button onPress={() => void handleCopyText(rightHtml)} className={btnSecondary} isDisabled={!rightHtml}>
+                  <Copy size={14} /> Copy
+                </Button>
+              </div>
+              <RichTextEditor
+                html={rightHtml}
+                onHtmlChange={handleRightHtmlChange}
+                placeholder="Paste or type the changed text here..."
+                isDark={isDark}
+              />
+              <p className={`mt-3 text-[11px] ${mutedText}`}>Your revised version goes here. Compare to highlight letter and formatting changes.</p>
+            </div>
+          </section>
+        ) : diffResult ? (
+          <section className="flex flex-col gap-4">
+            {renderStats()}
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+              <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <span className={`h-2.5 w-2.5 rounded-full ${isDark ? 'bg-rose-400' : 'bg-rose-500'}`} />
+                    <Label className={`text-sm font-bold ${labelText}`}>Original text</Label>
+                  </div>
+                  <Button onPress={() => void handleCopyText(leftHtml)} className={btnSecondary}>
+                    <Copy size={14} /> Copy text
+                  </Button>
+                </div>
+                {renderDiffPanel(diffResult.left, 'left')}
+              </div>
+              <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <span className={`h-2.5 w-2.5 rounded-full ${isDark ? 'bg-emerald-400' : 'bg-emerald-500'}`} />
+                    <Label className={`text-sm font-bold ${labelText}`}>Changed text</Label>
+                  </div>
+                  <Button onPress={() => void handleCopyText(rightHtml)} className={btnSecondary}>
+                    <Copy size={14} /> Copy text
+                  </Button>
+                </div>
+                {renderDiffPanel(diffResult.right, 'right')}
+              </div>
+            </div>
+            {renderChangeLegend()}
+          </section>
+        ) : null}
+
+        <footer className={`flex flex-col gap-2 border-t pt-4 text-[11px] sm:flex-row sm:items-center sm:justify-between ${isDark ? 'border-slate-800 text-slate-500' : 'border-slate-200 text-slate-500'}`}>
+          <span>Diff Checker Studio · Precision text and formatting review</span>
+          <span className="flex items-center gap-2"><span className="rounded-md border border-current/20 px-1.5 py-0.5 font-semibold">Ctrl + Enter</span> to compare · Theme preference is saved on this device</span>
+        </footer>
+      </div>
+    </main>
   );
 };
 
