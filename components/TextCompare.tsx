@@ -660,7 +660,6 @@ const sanitizeHtml = (html: string): string => {
   result = result.split(BLOCK_SPLIT_MARKER).join('\x01');
   result = result.split('\x01').join('<br>');
   return result;
-};  return result;
 };
 
 const stripHtml = (html: string): string => {
