@@ -1963,6 +1963,24 @@ const toVisibleCharacterHtml = (html: string): string => {
     }).join('');
   }).join('');
 };
+const excelClipboardHtmlToEditorHtml = (clipboardHtml: string): string | null => {
+  try {
+    const parsed = new DOMParser().parseFromString(clipboardHtml, 'text/html');
+    const tables = Array.from(parsed.querySelectorAll('table'));
+    if (tables.length === 0) return null;
+
+    return tables.map((table) => {
+      const rows = Array.from(table.rows);
+      return rows.map((row) => {
+        const cells = Array.from(row.cells);
+        return cells.map((cell) => sanitizeHtml(cell.innerHTML)).join('\t');
+      }).join('<br>');
+    }).join('<br><br>');
+  } catch {
+    return null;
+  }
+};
+
 const RichTextEditor = ({
   html,
   onHtmlChange,
@@ -2038,10 +2056,10 @@ const safeClipboardText = clipboardText;
       // since Chrome ignores RTF formatting on native paste.
       if (!clipboardHtml && clipboardRtf) {
         e.preventDefault();
-        const rtfHtml = rtfToHtml(clipboardRtf);
+        const rtfHtml = sanitizeHtml(rtfToHtml(clipboardRtf));
         
         if (editorRef.current) {
-          const editorIsEmpty = !editorRef.current.textContent?.trim();
+          const editorIsEmpty = !editorRef.current.textContent;
           if (editorIsEmpty) {
             editorRef.current.innerHTML = rtfHtml;
           } else {
@@ -2072,7 +2090,7 @@ const safeClipboardText = clipboardText;
           .replace(/(https?:\/\/[^\s&<]+)/g, '<a href="$1">$1</a>')
           .replace(/\r\n|\r|\n/g, '<br>');
         if (editorRef.current) {
-          const editorIsEmpty = !editorRef.current.textContent?.trim();
+          const editorIsEmpty = !editorRef.current.textContent;
           if (editorIsEmpty) {
             editorRef.current.innerHTML = escaped;
           } else {
@@ -2095,6 +2113,7 @@ const safeClipboardText = clipboardText;
 
 
       let cleanedHtml: string;
+
       const plainTextToHtml = (text: string) =>
         text
           .replace(/&/g, '&amp;')
@@ -2103,73 +2122,42 @@ const safeClipboardText = clipboardText;
           .replace(/\r\n|\r|\n/g, '<br>');
 
       if (clipboardHtml) {
+        const looksLikeExcel =
+          /<table/i.test(clipboardHtml) ||
+          /Microsoft Excel/i.test(clipboardHtml) ||
+          /x:|class=xl/i.test(clipboardHtml);
 
- const textHasBreaks = /[\r\n]/.test(safeClipboardText || '');
- const hasBlankLines = /\r?\n\s*\r?\n/.test(safeClipboardText || '');
- const isExcel =
-   /<table/i.test(clipboardHtml) ||
-   /Microsoft Excel/i.test(clipboardHtml) ||
-   /mso-|xmlns:o=|x:|class=xl/i.test(clipboardHtml);
- const shouldFlattenBreaks = isExcel && !hasBlankLines;
- const htmlForSanitize = shouldFlattenBreaks
-   ? clipboardHtml
-       .replace(/<br\s*\/?>/gi, ' ')
-       .replace(/<\/?(?:p|div)[^>]*>/gi, ' ')
-       .replace(/<\/?(?:table|thead|tbody|tfoot|tr)[^>]*>/gi, ' ')
-       .replace(/<(td|th)(\s[^>]*)?>/gi, '<span$2>')
-       .replace(/<\/(td|th)>/gi, '</span> ')
-       .replace(/ {2,}/g, ' ')
-   : clipboardHtml;
- // Keep clipboard whitespace code points exactly as copied.
- cleanedHtml = sanitizeHtml(htmlForSanitize);
- 
- 
- 
- 
- 
- 
- 
- if (shouldFlattenBreaks) {
-   cleanedHtml = cleanedHtml.replace(/[\r\n]+/g, ' ');
- }
- // Remove duplicated URLs pasted from Excel / Office apps
- cleanedHtml = cleanedHtml.replace(
-   /(https?:\/\/[^\s<]+)\s+\1/gi,
-   '$1'
- );
- // Preserve Unicode whitespace and directional controls exactly.
- // If we flattened breaks, collapse HTML <br> into spaces
- if (shouldFlattenBreaks && /<br\s*\/?>(?!\s*<\/p>)/i.test(cleanedHtml)) {
+        // Excel: one logical line per worksheet row, with a literal tab between
+        // cells. Do not flatten the table into spaces.
+        const excelHtml = looksLikeExcel
+          ? excelClipboardHtmlToEditorHtml(clipboardHtml)
+          : null;
 
-   cleanedHtml = cleanedHtml
-     .replace(/<br\s*\/?>/gi, ' ')
-     .replace(/ {2,}/g, ' ')
-     .trim();
- }
- // If sanitized HTML is empty but we have plain text, fall back
- if (!cleanedHtml.trim() && safeClipboardText) {
-   cleanedHtml = plainTextToHtml(safeClipboardText);
- }
-        // If sanitized HTML is empty but we have plain text, fall back
-        if (!cleanedHtml.trim() && safeClipboardText) {
+        if (excelHtml !== null) {
+          cleanedHtml = excelHtml;
+        } else {
+          // Word and survey-translator HTML: preserve block paragraphs, explicit
+          // line breaks, inline formatting, Unicode spaces and direction marks.
+          cleanedHtml = sanitizeHtml(clipboardHtml);
+        }
+
+        // Some translator tools provide more dependable line structure in the
+        // plain-text clipboard flavour. Use it only if HTML omitted returns and
+        // there are no meaningful formatting tags that would be lost.
+        const htmlBreakCount = (cleanedHtml.match(/<br\s*\/?>/gi) || []).length;
+        const plainBreakCount = (safeClipboardText.match(/\r\n|\r|\n/g) || []).length;
+        const hasMeaningfulFormatting = /<(b|strong|i|em|u|s|strike|sub|sup|a)\b/i.test(cleanedHtml);
+
+        if (
+          excelHtml === null &&
+          !hasMeaningfulFormatting &&
+          plainBreakCount > htmlBreakCount
+        ) {
           cleanedHtml = plainTextToHtml(safeClipboardText);
         }
-        // If sanitized HTML lost line breaks that exist in the plain text,
-        // fall back to plain text so blank lines are preserved — BUT only
-        // when the sanitized HTML has no formatting tags.  Falling back to
-        // plain text when formatting (bold/italic/underline) is present
-        // would discard the formatting the user pasted from Word, etc.
-        const hasFormattingTags = /<(b|strong|i|em|u|s|strike|sub|sup|a)\b/i.test(
-          cleanedHtml
-        );
-        if (!hasFormattingTags) {
-          const htmlBreaks = (cleanedHtml.match(/<br\s*\/?>/gi) || []).length;
-          const textBreaks = safeClipboardText
-            ? (safeClipboardText.match(/\n/g) || []).length
-            : 0;
-          if (textBreaks > 0 && htmlBreaks < textBreaks) {
-            cleanedHtml = plainTextToHtml(safeClipboardText);
-          }
+
+        if (!cleanedHtml.trim() && safeClipboardText) {
+          cleanedHtml = plainTextToHtml(safeClipboardText);
         }
       } else {
         cleanedHtml = plainTextToHtml(safeClipboardText || '');
@@ -2178,7 +2166,7 @@ const safeClipboardText = clipboardText;
       if (!editorRef.current) return;
 
       // Direct innerHTML set — simple and reliable
-      const editorIsEmpty = !editorRef.current.textContent?.trim();
+      const editorIsEmpty = !editorRef.current.textContent;
       if (editorIsEmpty) {
         editorRef.current.innerHTML = cleanedHtml;
         // Move cursor to end only when editor was empty (innerHTML reset loses cursor)
