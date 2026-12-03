@@ -1928,7 +1928,7 @@ const renderWordSegments = (
       );
     }
     return (
-      <span key={idx} dangerouslySetInnerHTML={{ __html: segment.html }} />
+      <span key={idx} dangerouslySetInnerHTML={{ __html: showInvisible ? toVisibleCharacterHtml(segment.html) : segment.html }} />
     );
   });
 };
@@ -2264,6 +2264,11 @@ const TextCompare = () => {
   const [isEditing, setIsEditing] = useState(true);
   const [isIdentical, setIsIdentical] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [formLabel, setFormLabel] = useState('');
+  const [languageLabel, setLanguageLabel] = useState('');
+  const [reviewItems, setReviewItems] = useState<SavedComparison[]>([]);
+  const [showReviewSet, setShowReviewSet] = useState(true);
+  const [showInvisible, setShowInvisible] = useState(false);
 
   useEffect(() => {
     try {
@@ -2337,6 +2342,67 @@ const TextCompare = () => {
     setIsIdentical(identical);
   }, [leftHtml, rightHtml]);
 
+  const handleSaveToReviewSet = () => {
+    if (!diffResult) return;
+    const savedIdentical =
+      diffResult.left.every((line) => line.type === 'unchanged') &&
+      diffResult.right.every((line) => line.type === 'unchanged');
+    const saved: SavedComparison = {
+      id: String(Date.now()) + '-' + String(reviewItems.length + 1),
+      formLabel: formLabel.trim() || 'Form ' + String(reviewItems.length + 1),
+      language: languageLabel.trim() || 'Language not specified',
+      leftHtml,
+      rightHtml,
+      result: diffResult,
+      identical: savedIdentical,
+      createdAt: new Date().toLocaleTimeString(),
+    };
+    setReviewItems((items) => [...items, saved]);
+    setLeftHtml('');
+    setRightHtml('');
+    setDiffResult(null);
+    setIsEditing(true);
+    setIsIdentical(false);
+    setFormLabel('');
+    setHistory([{ left: '', right: '' }]);
+    setHistoryIndex(0);
+    setShowInvisible(false);
+  };
+
+  const handleOpenReviewItem = (item: SavedComparison) => {
+    setFormLabel(item.formLabel);
+    setLanguageLabel(item.language === 'Language not specified' ? '' : item.language);
+    setLeftHtml(item.leftHtml);
+    setRightHtml(item.rightHtml);
+    setDiffResult(item.result);
+    setIsEditing(false);
+    setIsIdentical(item.identical);
+    setShowInvisible(false);
+    setHistory([{ left: item.leftHtml, right: item.rightHtml }]);
+    setHistoryIndex(0);
+  };
+
+  const handleExportReviewSummary = () => {
+    const quote = (value: string) => '"' + value.replace(/"/g, '""') + '"';
+    const rows = [
+      ['Form / SLD ID', 'Language', 'Review result', 'Changed rows', 'Saved at'],
+      ...reviewItems.map((item) => {
+        const changedRows =
+          item.result.left.filter((line) => line.type === 'modified' || line.type === 'removed' || line.type === 'line_break_change').length +
+          item.result.right.filter((line) => line.type === 'added').length;
+        return [item.formLabel, item.language, item.identical ? 'No differences' : 'Differences found', String(changedRows), item.createdAt];
+      }),
+    ];
+    const csv = rows.map((row) => row.map(quote).join(',')).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'survey-translation-review-summary.csv';
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleClearAll = useCallback(() => {
     setLeftHtml('');
     setRightHtml('');
@@ -2388,7 +2454,7 @@ const TextCompare = () => {
     }
   }, []);
 
-  const getCharacterCount = (html: string) => {
+  const getTextMetrics = (html: string) => {
     const plain = html
       .replace(/<br\s*\/?\s*>/gi, '\n')
       .replace(/<[^>]*>/g, '')
@@ -2396,7 +2462,8 @@ const TextCompare = () => {
       .replace(/&amp;/gi, '&')
       .replace(/&lt;/gi, '<')
       .replace(/&gt;/gi, '>');
-    return splitIntoGraphemes(plain).length;
+    const graphemes = splitIntoGraphemes(plain).length;
+    return { graphemes, codePoints: Array.from(plain).length, lines: plain.split(/\\r\\n|\\r|\\n/).length };
   };
 
   const buttonBase =
@@ -2416,14 +2483,16 @@ const TextCompare = () => {
         <div
           key={`${side}-${index}`}
           className={`flex min-h-[34px] border-b last:border-b-0 ${isDark ? 'border-slate-800' : 'border-slate-100'} ${getLineClassName(line.type, side, isDark)} ${line.type === 'line_break_change' && !line.text ? (isDark ? 'bg-emerald-950/30' : 'bg-emerald-50') : ''}`}
+          dir="auto"
+          style={{ unicodeBidi: 'plaintext' }}
         >
           <span className={`w-11 shrink-0 border-r px-2 py-1.5 text-right text-[11px] tabular-nums select-none ${isDark ? 'border-slate-800 bg-slate-900/70 text-slate-500' : 'border-slate-200 bg-slate-50 text-slate-400'}`}>
             {line.lineNumber ?? ''}
           </span>
           <span className="min-w-0 flex-1 px-3 py-1.5 break-words whitespace-pre-wrap leading-6">
             {(line.type === 'modified' || line.type === 'line_break_change') && line.wordSegments
-              ? renderWordSegments(line.wordSegments, side)
-              : <span dangerouslySetInnerHTML={{ __html: line.html }} />}
+              ? renderWordSegments(line.wordSegments, side, showInvisible)
+              : <span dangerouslySetInnerHTML={{ __html: showInvisible ? toVisibleCharacterHtml(line.html) : line.html }} dir="auto" style={{ unicodeBidi: 'plaintext' }} />}
           </span>
         </div>
       ))}
@@ -2539,6 +2608,9 @@ const TextCompare = () => {
                   Edit texts
                 </Button>
               )}
+              {!isEditing && diffResult && (
+                <Button onPress={handleSaveToReviewSet} className={btnSecondary}><Plus size={15} /> Save pair & next</Button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -2568,6 +2640,60 @@ const TextCompare = () => {
           </div>
         )}
 
+        {reviewItems.length > 0 && (
+          <section className={`rounded-2xl border p-4 ${cardSurface}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className={`text-sm font-bold ${labelText}`}>Multi-form review set ({reviewItems.length})</p>
+                <p className={`mt-1 text-xs ${mutedText}`}>Saved in this browser session only; survey text is not sent to a server.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button onPress={handleExportReviewSummary} className={btnSecondary}><FileText size={14} /> Export summary CSV</Button>
+                <Button onPress={() => setShowReviewSet((value) => !value)} className={btnSecondary}>{showReviewSet ? 'Hide list' : 'Show list'}</Button>
+              </div>
+            </div>
+            {showReviewSet && (
+              <div className="mt-3 grid grid-cols-1 gap-2 lg:grid-cols-2">
+                {reviewItems.map((item, index) => (
+                  <div key={item.id} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${isDark ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50'}`}>
+                    <div className="min-w-0">
+                      <p className={`truncate text-sm font-bold ${labelText}`}>{index + 1}. {item.formLabel}</p>
+                      <p className={`mt-1 text-xs ${mutedText}`}>{item.language} · {item.identical ? 'No differences' : 'Differences to review'}</p>
+                    </div>
+                    <div className="flex gap-2">
+                      <Button onPress={() => handleOpenReviewItem(item)} className={btnSecondary}>Open</Button>
+                      <Button onPress={() => setReviewItems((items) => items.filter((candidate) => candidate.id !== item.id))} className={btnDanger} aria-label={`Remove ${item.formLabel}`}><Trash2 size={14} /></Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {isEditing && (
+          <section className={`rounded-2xl border p-4 ${cardSurface}`}>
+            <div className="mb-3">
+              <p className={`text-sm font-bold ${labelText}`}>Survey form details</p>
+              <p className={`mt-1 text-xs ${mutedText}`}>Label each pair so you can track the same survey context across 53+ languages.</p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <label className="flex flex-col gap-1.5">
+                <span className={`text-xs font-semibold ${labelText}`}>Form / SLD ID / context</span>
+                <input value={formLabel} onChange={(event) => setFormLabel(event.target.value)} placeholder="e.g. SLD-12345 · Discharge Survey" className={`rounded-xl border px-3 py-2.5 text-sm outline-none focus:ring-2 ${isDark ? 'border-slate-700 bg-slate-950/70 text-slate-100 placeholder:text-slate-500 focus:border-cyan-400' : 'border-slate-200 bg-white text-slate-800 placeholder:text-slate-400 focus:border-blue-500'}`} />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className={`text-xs font-semibold ${labelText}`}>Language</span>
+                <input list="survey-review-languages" value={languageLabel} onChange={(event) => setLanguageLabel(event.target.value)} placeholder="Arabic, Chinese, Russian, Japanese..." className={`rounded-xl border px-3 py-2.5 text-sm outline-none focus:ring-2 ${isDark ? 'border-slate-700 bg-slate-950/70 text-slate-100 placeholder:text-slate-500 focus:border-cyan-400' : 'border-slate-200 bg-white text-slate-800 placeholder:text-slate-400 focus:border-blue-500'}`} />
+                <datalist id="survey-review-languages">
+                  {['Arabic','Bengali','Bulgarian','Burmese','Chinese (Simplified)','Chinese (Traditional)','Croatian','Czech','Danish','Dutch','English','Estonian','Finnish','French','German','Greek','Gujarati','Hebrew','Hindi','Hungarian','Indonesian','Italian','Japanese','Kannada','Khmer','Korean','Lao','Latvian','Lithuanian','Malay','Malayalam','Marathi','Nepali','Norwegian','Persian','Polish','Portuguese (Brazil)','Portuguese (Portugal)','Punjabi','Romanian','Russian','Serbian','Sinhala','Slovak','Slovenian','Spanish','Swahili','Swedish','Tamil','Telugu','Thai','Turkish','Ukrainian','Urdu','Vietnamese'].map((language) => <option key={language} value={language} />)}
+                </datalist>
+              </label>
+            </div>
+            <p className={`mt-3 text-[11px] ${mutedText}`}>Arabic, Hebrew, Urdu and mixed-script text are displayed with automatic text direction.</p>
+          </section>
+        )}
+
         {isEditing ? (
           <section className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
@@ -2576,7 +2702,7 @@ const TextCompare = () => {
                   <span className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-black ${isDark ? 'bg-blue-400/10 text-blue-300' : 'bg-blue-50 text-blue-700'}`}>01</span>
                   <div>
                     <Label className={`block text-sm font-bold ${labelText}`}>Original text</Label>
-                    <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getCharacterCount(leftHtml).toLocaleString()} characters</p>
+                    <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getTextMetrics(leftHtml).graphemes.toLocaleString()} graphemes · {getTextMetrics(leftHtml).codePoints.toLocaleString()} code points · {getTextMetrics(leftHtml).lines.toLocaleString()} lines</p>
                   </div>
                 </div>
                 <Button onPress={() => void handleCopyText(leftHtml)} className={btnSecondary} isDisabled={!leftHtml}>
@@ -2598,7 +2724,7 @@ const TextCompare = () => {
                   <span className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-black ${isDark ? 'bg-emerald-400/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>02</span>
                   <div>
                     <Label className={`block text-sm font-bold ${labelText}`}>Changed text</Label>
-                    <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getCharacterCount(rightHtml).toLocaleString()} characters</p>
+                    <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getTextMetrics(rightHtml).graphemes.toLocaleString()} graphemes · {getTextMetrics(rightHtml).codePoints.toLocaleString()} code points · {getTextMetrics(rightHtml).lines.toLocaleString()} lines</p>
                   </div>
                 </div>
                 <Button onPress={() => void handleCopyText(rightHtml)} className={btnSecondary} isDisabled={!rightHtml}>
@@ -2616,6 +2742,16 @@ const TextCompare = () => {
           </section>
         ) : diffResult ? (
           <section className="flex flex-col gap-4">
+            <div className={`flex flex-col gap-3 rounded-2xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between ${cardSurface}`}>
+              <div>
+                <p className={`text-sm font-bold ${labelText}`}>Exact Unicode character review</p>
+                <p className={`mt-1 text-xs ${mutedText}`}>Strict matching for accents, symbols, punctuation, tabs, spaces, NBSPs, zero-width marks and direction controls.</p>
+              </div>
+              <Button onPress={() => setShowInvisible((value) => !value)} className={btnSecondary}>
+                {showInvisible ? <EyeOff size={15} /> : <Eye size={15} />}
+                {showInvisible ? 'Hide invisible markers' : 'Show invisible markers'}
+              </Button>
+            </div>
             {renderStats()}
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
