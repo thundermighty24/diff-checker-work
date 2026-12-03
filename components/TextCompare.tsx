@@ -532,9 +532,18 @@ const sanitizeHtml = (html: string): string => {
     });
   }
 
+  const BLOCK_SPLIT_MARKER = '\x02';
+
   const cleanNode = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) {
-      return (node.textContent ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?|\n/g, '<br>');
+      const rawText = node.textContent ?? '';
+      const parent = node.parentElement;
+      const hasBlockChildren = parent
+        ? Array.from(parent.children).some((child) => ['DIV', 'P'].includes(child.tagName))
+        : false;
+      // Clipboard HTML can contain indentation newlines between block tags.
+      if (hasBlockChildren && /^[\\t\\r\\n ]+$/.test(rawText)) return '';
+      return rawText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\\r\\n?|\\n/g, '<br>');
     }
     if (node.nodeType === Node.COMMENT_NODE) {
       return '';
@@ -572,7 +581,11 @@ const sanitizeHtml = (html: string): string => {
       return `<${tag}>${childHtml}</${tag}>`;
     }
     if (tag === 'p' || tag === 'div') {
-      return '\x01' + childHtml;
+      const hasNestedBlockChildren = Array.from(el.children).some((child) => ['DIV', 'P'].includes(child.tagName));
+      if (hasNestedBlockChildren) return childHtml;
+      // A trailing BR inside a contentEditable block is commonly a caret sentinel.
+      const blockContent = childHtml.endsWith('\\x01') ? childHtml.slice(0, -1) : childHtml;
+      return BLOCK_SPLIT_MARKER + blockContent;
     }
 
     // Convert inline styles (from Sticky Notes, Excel, etc.) to HTML tags
@@ -627,14 +640,11 @@ const sanitizeHtml = (html: string): string => {
   }
   // Preserve exact tabs, repeated spaces, NBSPs and edge whitespace for strict QA.
   result = result.replace(/\r\n?/g, '\n');
-  // Collapse block markers with only whitespace between them into double <br> (empty line)
-  // but keep single block markers as single <br>
-  while (result.includes('\x01 \x01')) {
-    result = result.split('\x01 \x01').join('\x01\x01');
-  }
-  if (result.startsWith('\x01')) result = result.slice(1);
-  if (result.endsWith('\x01')) result = result.slice(0, -1);
-  result = result.split('\x01').join('<br>');
+  // Ignore only the synthetic marker before the first top-level block.
+  // Explicit leading/trailing BR elements remain visible comparison differences.
+  if (result.startsWith(BLOCK_SPLIT_MARKER)) result = result.slice(1);
+  result = result.split(BLOCK_SPLIT_MARKER).join('\\x01');
+  result = result.split('\\x01').join('<br>');
   // Normalize spaces at formatting tag boundaries to prevent visual double-spaces
   // Move trailing space/nbsp from inside closing tag to outside
   result = result.replace(/[\s\u00A0](<\/(?:b|i|u|s|strong|em)>)/g, '$1 ');
