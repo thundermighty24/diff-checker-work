@@ -541,9 +541,13 @@ const sanitizeHtml = (html: string): string => {
       const hasBlockChildren = parent
         ? Array.from(parent.children).some((child) => ['DIV', 'P'].includes(child.tagName))
         : false;
-      // Clipboard HTML can contain indentation newlines between block tags.
-      if (hasBlockChildren && /^[\\t\\r\\n ]+$/.test(rawText)) return '';
-      return rawText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\\r\\n?|\\n/g, '<br>');
+      // Ignore indentation-only text nodes between nested block elements.
+      if (hasBlockChildren && /^[\t\r\n ]+$/.test(rawText)) return '';
+      return rawText
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\r\n?|\n/g, '<br>');
     }
     if (node.nodeType === Node.COMMENT_NODE) {
       return '';
@@ -581,10 +585,17 @@ const sanitizeHtml = (html: string): string => {
       return `<${tag}>${childHtml}</${tag}>`;
     }
     if (tag === 'p' || tag === 'div') {
-      const hasNestedBlockChildren = Array.from(el.children).some((child) => ['DIV', 'P'].includes(child.tagName));
+      const hasNestedBlockChildren = Array.from(el.children).some((child) =>
+        ['DIV', 'P'].includes(child.tagName)
+      );
+      // Outer wrappers must not add a duplicate boundary around child paragraphs.
       if (hasNestedBlockChildren) return childHtml;
-      // A trailing BR inside a contentEditable block is commonly a caret sentinel.
-      const blockContent = childHtml.endsWith('\\x01') ? childHtml.slice(0, -1) : childHtml;
+
+      // contentEditable often appends one trailing BR in every block as a caret
+      // sentinel. The block boundary is represented separately below.
+      const blockContent = childHtml.endsWith('\x01')
+        ? childHtml.slice(0, -1)
+        : childHtml;
       return BLOCK_SPLIT_MARKER + blockContent;
     }
 
@@ -640,18 +651,16 @@ const sanitizeHtml = (html: string): string => {
   }
   // Preserve exact tabs, repeated spaces, NBSPs and edge whitespace for strict QA.
   result = result.replace(/\r\n?/g, '\n');
-  // Ignore only the synthetic marker before the first top-level block.
-  // Explicit leading/trailing BR elements remain visible comparison differences.
-  if (result.startsWith(BLOCK_SPLIT_MARKER)) result = result.slice(1);
-  result = result.split(BLOCK_SPLIT_MARKER).join('\\x01');
-  result = result.split('\\x01').join('<br>');
-  // Normalize spaces at formatting tag boundaries to prevent visual double-spaces
-  // Move trailing space/nbsp from inside closing tag to outside
-  result = result.replace(/[\s\u00A0](<\/(?:b|i|u|s|strong|em)>)/g, '$1 ');
-  // Move leading space/nbsp from inside opening tag to outside
-  result = result.replace(/(<(?:b|i|u|s|strong|em)>)[\s\u00A0]/g, ' $1');
-  // Exact spaces are retained; the comparison engine reports spacing differences.
+
+  // Ignore only the synthetic boundary before the first block. Keep explicit
+  // leading/trailing BRs and empty paragraphs as real line-break differences.
+  if (result.startsWith(BLOCK_SPLIT_MARKER)) {
+    result = result.slice(BLOCK_SPLIT_MARKER.length);
+  }
+  result = result.split(BLOCK_SPLIT_MARKER).join('\x01');
+  result = result.split('\x01').join('<br>');
   return result;
+};  return result;
 };
 
 const stripHtml = (html: string): string => {
@@ -661,42 +670,15 @@ const stripHtml = (html: string): string => {
   return tmp.textContent ?? '';
 };
 
-const LINE_SPLIT_MARKER = '\x00LINE\x00';
-
 const htmlToLines = (html: string): HtmlLine[] => {
-  // Pre-process: convert empty block elements (<div><br></div>, <p><br></p>,
-  // empty <div></div>) into a single LINE_SPLIT_MARKER each, BEFORE the
-  // general replacements.  This prevents one blank line from producing
-  // two markers.
-  const prepared = html
-    .replace(/<div[^>]*>\s*<br\s*\/?>\s*<\/div>/gi, LINE_SPLIT_MARKER)
-    .replace(/<p[^>]*>\s*<br\s*\/?>\s*<\/p>/gi, LINE_SPLIT_MARKER)
-    .replace(/<div[^>]*>\s*<\/div>/gi, LINE_SPLIT_MARKER)
-    .replace(/<p[^>]*>\s*<\/p>/gi, LINE_SPLIT_MARKER);
-
-  // Now do the standard line-break replacements
-  const withBreaks = prepared
-    .replace(/<\/div>\s*<div[^>]*>/gi, LINE_SPLIT_MARKER)
-    .replace(/<\/p>\s*<p[^>]*>/gi, LINE_SPLIT_MARKER)
-    .replace(/<br\s*\/?>/gi, LINE_SPLIT_MARKER)
-    .replace(/<div[^>]*>/gi, LINE_SPLIT_MARKER)
-    .replace(/<\/?(?:div|p)[^>]*>/gi, '');
-
-  const parts = withBreaks.split(LINE_SPLIT_MARKER);
-  const mapped = parts.map((part) => {
-    const clean = sanitizeHtml(part);
-    return {
-      html: clean,
-      text: stripHtml(clean),
-    };
-  });
-
-  // Keep all interior empty lines (blank paragraphs).
-  const result: HtmlLine[] = [];
-  for (const line of mapped) {
-    result.push(line);
-  }
-  return result;
+  // Use one canonical HTML representation for both comparison and line gutters.
+  // The sanitizer removes contentEditable's synthetic trailing BR per block,
+  // while retaining explicit BRs and empty paragraphs.
+  const canonicalHtml = sanitizeHtml(html);
+  return canonicalHtml.split(/<br\s*\/?>/gi).map((part) => ({
+    html: part,
+    text: stripHtml(part),
+  }));
 };
 
 const graphemeSegmenter =
@@ -2115,12 +2097,11 @@ const safeClipboardText = clipboardText;
 
       let cleanedHtml: string;
       const plainTextToHtml = (text: string) =>
- text
-   .replace(/&/g, '&amp;')
-   .replace(/</g, '&lt;')
-   .replace(/>/g, '&gt;')
-   .replace(/ {2,}/g, (m: string) => { let o = ''; for (let i = 0; i < m.length; i++) o += i % 2 === 0 ? '\u00A0' : ' '; return o; })
-   .replace(/\r\n|\r|\n/g, '<br>');
+        text
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/\r\n|\r|\n/g, '<br>');
 
       if (clipboardHtml) {
 
@@ -2130,7 +2111,7 @@ const safeClipboardText = clipboardText;
    /<table/i.test(clipboardHtml) ||
    /Microsoft Excel/i.test(clipboardHtml) ||
    /mso-|xmlns:o=|x:|class=xl/i.test(clipboardHtml);
- const shouldFlattenBreaks = !textHasBreaks || (isExcel && !hasBlankLines);
+ const shouldFlattenBreaks = isExcel && !hasBlankLines;
  const htmlForSanitize = shouldFlattenBreaks
    ? clipboardHtml
        .replace(/<br\s*\/?>/gi, ' ')
@@ -2140,13 +2121,8 @@ const safeClipboardText = clipboardText;
        .replace(/<\/(td|th)>/gi, '</span> ')
        .replace(/ {2,}/g, ' ')
    : clipboardHtml;
- // Preserve multiple spaces by converting to &nbsp; before DOM parsing collapses them
- const spacePreserved = htmlForSanitize.replace(/ {2,}/g, (m: string) => {
-   let out = '';
-   for (let i = 0; i < m.length; i++) out += i % 2 === 0 ? '&nbsp;' : ' ';
-   return out;
- });
- cleanedHtml = sanitizeHtml(spacePreserved);
+ // Keep clipboard whitespace code points exactly as copied.
+ cleanedHtml = sanitizeHtml(htmlForSanitize);
  
  
  
@@ -2162,10 +2138,7 @@ const safeClipboardText = clipboardText;
    /(https?:\/\/[^\s<]+)\s+\1/gi,
    '$1'
  );
- // Normalize excessive spaces but preserve line breaks
- // Normalize all weird Excel/Unicode spaces
- cleanedHtml = cleanedHtml
- .replace(/[\u2000-\u200B\u202F\u205F]/g, ' '); // unicode spaces
+ // Preserve Unicode whitespace and directional controls exactly.
  // If we flattened breaks, collapse HTML <br> into spaces
  if (shouldFlattenBreaks && /<br\s*\/?>(?!\s*<\/p>)/i.test(cleanedHtml)) {
 
