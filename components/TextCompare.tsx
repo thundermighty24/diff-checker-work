@@ -534,7 +534,7 @@ const sanitizeHtml = (html: string): string => {
 
   const cleanNode = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) {
-      return (node.textContent ?? '').replace(/[\r\n]+/g, ' ');
+      return (node.textContent ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?|\n/g, '<br>');
     }
     if (node.nodeType === Node.COMMENT_NODE) {
       return '';
@@ -598,7 +598,7 @@ const sanitizeHtml = (html: string): string => {
         for (let c = 0; c < el.childNodes.length; c++) {
           const child = el.childNodes[c];
           if (child.nodeType === Node.TEXT_NODE) {
-            let t = (child.textContent ?? '').replace(/[\r\n]+/g, ' ');
+            let t = (child.textContent ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?|\n/g, '<br>');
             if (t.trim()) {
               if (isBold) t = `<b>${t}</b>`;
               if (isItalic) t = `<i>${t}</i>`;
@@ -1935,6 +1935,44 @@ const renderWordSegments = (
   });
 };
 
+const toVisibleCharacterHtml = (html: string): string => {
+  const markerMap: Record<string, string> = {
+    ' ': '␠',
+    '\t': '⇥ TAB',
+    '\u00A0': '⍽ NBSP',
+    '\u00AD': '⟦SOFT HYPHEN⟧',
+    '\u061C': '⟦ALM⟧',
+    '\u200B': '⟦ZWSP⟧',
+    '\u200C': '⟦ZWNJ⟧',
+    '\u200D': '⟦ZWJ⟧',
+    '\u200E': '⟦LRM⟧',
+    '\u200F': '⟦RLM⟧',
+    '\u2028': '⟦LINE SEP⟧',
+    '\u2029': '⟦PARAGRAPH SEP⟧',
+    '\u202A': '⟦LRE⟧',
+    '\u202B': '⟦RLE⟧',
+    '\u202C': '⟦PDF⟧',
+    '\u202D': '⟦LRO⟧',
+    '\u202E': '⟦RLO⟧',
+    '\u202F': '⟦NNBSP⟧',
+    '\u2060': '⟦WORD JOINER⟧',
+    '\u2066': '⟦LRI⟧',
+    '\u2067': '⟦RLI⟧',
+    '\u2068': '⟦FSI⟧',
+    '\u2069': '⟦PDI⟧',
+    '\uFEFF': '⟦BOM⟧',
+  };
+  return html.split(/(<[^>]*>)/g).map((part) => {
+    if (part.startsWith('<')) return part;
+    const decoded = part.replace(/&nbsp;/gi, '\u00A0');
+    return Array.from(decoded, (character) => {
+      const marker = markerMap[character];
+      return marker
+        ? '<span class="rounded bg-fuchsia-200/80 px-0.5 text-[10px] font-bold text-fuchsia-950" title="Invisible or whitespace character">' + marker + '</span>'
+        : character;
+    }).join('');
+  }).join('');
+};
 const RichTextEditor = ({
   html,
   onHtmlChange,
@@ -2201,9 +2239,10 @@ const safeClipboardText = clipboardText;
         role="textbox"
         aria-multiline="true"
         aria-label={placeholder}
-        dir="ltr"
+        dir="auto"
+        style={{ unicodeBidi: 'plaintext', tabSize: 4 }}
         spellCheck
-        className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto py-5 pl-16 pr-5 text-left text-sm leading-7 shadow-inner outline-none transition [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline [&_div]:m-0 [&_p]:m-0 [&_div]:min-h-7 [&_p]:min-h-7 ${isDark ? 'text-slate-100 [&_a]:text-cyan-300' : 'text-slate-800 [&_a]:text-blue-700'}`}
+        className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto py-5 pl-16 pr-5 text-start text-sm leading-7 shadow-inner outline-none transition [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline [&_div]:m-0 [&_p]:m-0 [&_div]:min-h-7 [&_p]:min-h-7 ${isDark ? 'text-slate-100 [&_a]:text-cyan-300' : 'text-slate-800 [&_a]:text-blue-700'}`}
         onInput={handleInput}
         onPaste={handlePaste}
         onScroll={syncGutterScroll}
