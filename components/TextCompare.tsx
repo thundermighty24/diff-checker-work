@@ -468,7 +468,7 @@ html = html.replace(
 return html.trim();
 };
 
-const sanitizeHtml = (html: string, options: { mergeDivParagraphFragments?: boolean; mergeWordSoftBreaks?: boolean } = {}): string => {
+const sanitizeHtml = (html: string, options: { mergeDivParagraphFragments?: boolean } = {}): string => {
   // Extract class-based CSS rules before stripping (Excel uses <style> blocks)
   const classStyles: Record<string, Record<string, string>> = {};
   const styleBlockRe = /<style[^>]*>([\s\S]*?)<\/style>/gi;
@@ -565,7 +565,7 @@ const sanitizeHtml = (html: string, options: { mergeDivParagraphFragments?: bool
       childHtml += cleanNode(el.childNodes[c]);
     }
 
-    if (tag === 'br') return options.mergeWordSoftBreaks ? ' ' : '\x01';
+    if (tag === 'br') return '\x01';
     if (tag === 'a') {
       const href = el.getAttribute('href');
       if (href) {
@@ -2143,7 +2143,6 @@ const safeClipboardText = clipboardText;
           // line breaks, inline formatting, Unicode spaces and direction marks.
           cleanedHtml = sanitizeHtml(clipboardHtml, {
             mergeDivParagraphFragments: looksLikeWord,
-            mergeWordSoftBreaks: looksLikeWord,
           });
         }
 
