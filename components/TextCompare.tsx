@@ -468,7 +468,7 @@ html = html.replace(
 return html.trim();
 };
 
-const sanitizeHtml = (html: string): string => {
+const sanitizeHtml = (html: string, options: { mergeDivParagraphFragments?: boolean } = {}): string => {
   // Extract class-based CSS rules before stripping (Excel uses <style> blocks)
   const classStyles: Record<string, Record<string, string>> = {};
   const styleBlockRe = /<style[^>]*>([\s\S]*?)<\/style>/gi;
@@ -547,7 +547,7 @@ const sanitizeHtml = (html: string): string => {
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/\r\n?|\n/g, '<br>');
+        .replace(/\r\n?|\n/g, ' ');
     }
     if (node.nodeType === Node.COMMENT_NODE) {
       return '';
@@ -588,6 +588,7 @@ const sanitizeHtml = (html: string): string => {
       const hasNestedBlockChildren = Array.from(el.children).some((child) =>
         ['DIV', 'P'].includes(child.tagName)
       );
+      if (tag === 'div' && options.mergeDivParagraphFragments) return childHtml;
       // Outer wrappers must not add a duplicate boundary around child paragraphs.
       if (hasNestedBlockChildren) return childHtml;
 
@@ -622,7 +623,7 @@ const sanitizeHtml = (html: string): string => {
         for (let c = 0; c < el.childNodes.length; c++) {
           const child = el.childNodes[c];
           if (child.nodeType === Node.TEXT_NODE) {
-            let t = (child.textContent ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?|\n/g, '<br>');
+            let t = (child.textContent ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?|\n/g, ' ');
             if (t.trim()) {
               if (isBold) t = `<b>${t}</b>`;
               if (isItalic) t = `<i>${t}</i>`;
@@ -2126,6 +2127,8 @@ const safeClipboardText = clipboardText;
           /<table/i.test(clipboardHtml) ||
           /Microsoft Excel/i.test(clipboardHtml) ||
           /x:|class=xl/i.test(clipboardHtml);
+        const looksLikeWord =
+          /mso-|xmlns:w=|class=[\"'][^\"']*Mso/i.test(clipboardHtml);
 
         // Excel: one logical line per worksheet row, with a literal tab between
         // cells. Do not flatten the table into spaces.
@@ -2138,7 +2141,9 @@ const safeClipboardText = clipboardText;
         } else {
           // Word and survey-translator HTML: preserve block paragraphs, explicit
           // line breaks, inline formatting, Unicode spaces and direction marks.
-          cleanedHtml = sanitizeHtml(clipboardHtml);
+          cleanedHtml = sanitizeHtml(clipboardHtml, {
+            mergeDivParagraphFragments: looksLikeWord,
+          });
         }
 
         // Some translator tools provide more dependable line structure in the
@@ -2239,6 +2244,7 @@ const TextCompare = () => {
   const [reviewItems, setReviewItems] = useState<SavedComparison[]>([]);
   const [showReviewSet, setShowReviewSet] = useState(true);
   const [showInvisible, setShowInvisible] = useState(false);
+  const [showOnlyMistakes, setShowOnlyMistakes] = useState(false);
 
   useEffect(() => {
     try {
@@ -2468,6 +2474,30 @@ const TextCompare = () => {
       ))}
     </div>
   );
+
+  const getDisplayedDiffRows = () => {
+    if (!diffResult) return { left: [] as DiffLine[], right: [] as DiffLine[] };
+
+    const rowCount = Math.max(diffResult.left.length, diffResult.right.length);
+    const visibleRows: { left?: DiffLine; right?: DiffLine }[] = [];
+
+    for (let index = 0; index < rowCount; index++) {
+      const leftLine = diffResult.left[index];
+      const rightLine = diffResult.right[index];
+      const rowHasDifference =
+        (leftLine !== undefined && leftLine.type !== 'unchanged') ||
+        (rightLine !== undefined && rightLine.type !== 'unchanged');
+
+      if (!showOnlyMistakes || rowHasDifference) {
+        visibleRows.push({ left: leftLine, right: rightLine });
+      }
+    }
+
+    return {
+      left: visibleRows.flatMap((row) => row.left ? [row.left] : []),
+      right: visibleRows.flatMap((row) => row.right ? [row.right] : []),
+    };
+  };
 
   const renderStats = () => {
     if (!diffResult) return null;
@@ -2717,11 +2747,25 @@ const TextCompare = () => {
                 <p className={`text-sm font-bold ${labelText}`}>Exact Unicode character review</p>
                 <p className={`mt-1 text-xs ${mutedText}`}>Strict matching for accents, symbols, punctuation, tabs, spaces, NBSPs, zero-width marks and direction controls.</p>
               </div>
-              <Button onPress={() => setShowInvisible((value) => !value)} className={btnSecondary}>
-                {showInvisible ? <EyeOff size={15} /> : <Eye size={15} />}
-                {showInvisible ? 'Hide invisible markers' : 'Show invisible markers'}
-              </Button>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-sm font-semibold ${isDark ? 'border-slate-700 bg-slate-800/80 text-slate-100' : 'border-slate-200 bg-white text-slate-700'}`}>
+                  <input
+                    type="checkbox"
+                    checked={showOnlyMistakes}
+                    onChange={(event) => setShowOnlyMistakes(event.target.checked)}
+                    className="h-4 w-4 accent-emerald-500"
+                  />
+                  Show only mistakes
+                </label>
+                <Button onPress={() => setShowInvisible((value) => !value)} className={btnSecondary}>
+                  {showInvisible ? <EyeOff size={15} /> : <Eye size={15} />}
+                  {showInvisible ? 'Hide invisible markers' : 'Show invisible markers'}
+                </Button>
+              </div>
             </div>
+            {showOnlyMistakes && (
+              <p className={`text-xs ${mutedText}`}>Only rows containing differences are shown. Unchanged rows remain included in the comparison summary.</p>
+            )}
             {renderStats()}
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
@@ -2734,7 +2778,7 @@ const TextCompare = () => {
                     <Copy size={14} /> Copy text
                   </Button>
                 </div>
-                {renderDiffPanel(diffResult.left, 'left')}
+                {renderDiffPanel(getDisplayedDiffRows().left, 'left')}
               </div>
               <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -2746,7 +2790,7 @@ const TextCompare = () => {
                     <Copy size={14} /> Copy text
                   </Button>
                 </div>
-                {renderDiffPanel(diffResult.right, 'right')}
+                {renderDiffPanel(getDisplayedDiffRows().right, 'right')}
               </div>
             </div>
             {renderChangeLegend()}
