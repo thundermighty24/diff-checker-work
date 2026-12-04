@@ -1,6 +1,6 @@
 import { Button, Label } from 'react-aria-components';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, Check, Copy, Eraser, Eye, EyeOff, FileText, ListChecks, Moon, PencilLine, Plus, RotateCcw, RotateCw, Sparkles, Sun, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, Check, Copy, Eraser, Eye, EyeOff, FileText, ListChecks, Palette, PencilLine, Plus, RotateCcw, RotateCw, Sparkles, Trash2 } from 'lucide-react';
 
 type ChangeType =
   | 'text_change'
@@ -59,6 +59,220 @@ interface HtmlToken {
   text: string;
   html: string;
 }
+
+type AppTheme = 'midnight' | 'light' | 'ocean' | 'amethyst' | 'forest' | 'sunset' | 'rose';
+
+interface ThemePalette {
+  label: string;
+  swatch: string;
+  isDark: boolean;
+  page: string;
+  card: string;
+  muted: string;
+  labelText: string;
+  editorFrame: string;
+  editorGutter: string;
+  editorText: string;
+  editorPlaceholder: string;
+  diffPanel: string;
+  diffGutter: string;
+  secondaryButton: string;
+  primaryButton: string;
+  accentText: string;
+  studioWord: string;
+  logo: string;
+  themePicker: string;
+  textInput: string;
+  legend: string;
+  queueItem: string;
+  footer: string;
+  rowBorder: string;
+}
+
+const THEME_PALETTES: Record<AppTheme, ThemePalette> = {
+  midnight: {
+    label: 'Midnight',
+    swatch: '#0b1220',
+    isDark: true,
+    page: 'bg-[#080d18] text-slate-100',
+    card: 'border-slate-800 bg-[#111a2a] shadow-[0_18px_55px_rgba(0,0,0,0.22)]',
+    muted: 'text-slate-400',
+    labelText: 'text-slate-200',
+    editorFrame: 'border-slate-700 bg-[#0b1220] focus-within:border-cyan-400 focus-within:ring-cyan-400/20',
+    editorGutter: 'border-slate-800 bg-slate-900/75 text-slate-500',
+    editorText: 'text-slate-100 [&_a]:text-cyan-300',
+    editorPlaceholder: 'text-slate-500',
+    diffPanel: 'border-slate-700 bg-[#0b1220] text-slate-100',
+    diffGutter: 'border-slate-800 bg-slate-900/70 text-slate-500',
+    secondaryButton: 'border border-slate-700 bg-slate-800/80 text-slate-100 hover:border-slate-500 hover:bg-slate-700',
+    primaryButton: 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-lg shadow-emerald-950/20 hover:from-emerald-400 hover:to-teal-400',
+    accentText: 'text-cyan-300',
+    studioWord: 'text-slate-400',
+    logo: 'bg-gradient-to-br from-cyan-400 via-blue-500 to-violet-600',
+    themePicker: 'border-slate-700 bg-slate-800/80 text-slate-100 focus:border-cyan-400',
+    textInput: 'border-slate-700 bg-slate-950/70 text-slate-100 placeholder:text-slate-500 focus:border-cyan-400',
+    legend: 'border-slate-800 bg-[#111a2a] text-slate-400',
+    queueItem: 'border-slate-800 bg-slate-950/40',
+    footer: 'border-slate-800 text-slate-500',
+    rowBorder: 'border-slate-800',
+  },
+  light: {
+    label: 'Cloud Light',
+    swatch: '#cbd5e1',
+    isDark: false,
+    page: 'bg-slate-100 text-slate-900',
+    card: 'border-slate-200 bg-white shadow-[0_18px_55px_rgba(15,23,42,0.06)]',
+    muted: 'text-slate-500',
+    labelText: 'text-slate-700',
+    editorFrame: 'border-slate-200 bg-white focus-within:border-blue-500 focus-within:ring-blue-500/15',
+    editorGutter: 'border-slate-100 bg-slate-50 text-slate-400',
+    editorText: 'text-slate-800 [&_a]:text-blue-700',
+    editorPlaceholder: 'text-slate-400',
+    diffPanel: 'border-slate-200 bg-white text-slate-800',
+    diffGutter: 'border-slate-200 bg-slate-50 text-slate-400',
+    secondaryButton: 'border border-slate-200 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50',
+    primaryButton: 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-lg shadow-emerald-950/10 hover:from-emerald-400 hover:to-teal-400',
+    accentText: 'text-blue-600',
+    studioWord: 'text-slate-500',
+    logo: 'bg-gradient-to-br from-blue-500 via-indigo-500 to-violet-500',
+    themePicker: 'border-slate-200 bg-white text-slate-700 focus:border-blue-500',
+    textInput: 'border-slate-200 bg-white text-slate-800 placeholder:text-slate-400 focus:border-blue-500',
+    legend: 'border-slate-200 bg-white text-slate-500',
+    queueItem: 'border-slate-200 bg-slate-50',
+    footer: 'border-slate-200 text-slate-500',
+    rowBorder: 'border-slate-100',
+  },
+  ocean: {
+    label: 'Ocean Blue',
+    swatch: '#0891b2',
+    isDark: true,
+    page: 'bg-[#061522] text-sky-50',
+    card: 'border-cyan-900/70 bg-[#0b2132] shadow-[0_18px_55px_rgba(0,20,40,0.35)]',
+    muted: 'text-sky-300/65',
+    labelText: 'text-sky-100',
+    editorFrame: 'border-cyan-900 bg-[#061827] focus-within:border-cyan-400 focus-within:ring-cyan-400/20',
+    editorGutter: 'border-cyan-950 bg-[#082033] text-sky-500/70',
+    editorText: 'text-sky-50 [&_a]:text-cyan-300',
+    editorPlaceholder: 'text-sky-400/60',
+    diffPanel: 'border-cyan-900 bg-[#061827] text-sky-50',
+    diffGutter: 'border-cyan-950 bg-[#082033] text-sky-500/70',
+    secondaryButton: 'border border-cyan-900 bg-[#102a3d] text-sky-100 hover:border-cyan-600 hover:bg-[#153750]',
+    primaryButton: 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-lg shadow-cyan-950/30 hover:from-cyan-400 hover:to-blue-500',
+    accentText: 'text-cyan-300',
+    studioWord: 'text-sky-300/70',
+    logo: 'bg-gradient-to-br from-cyan-300 via-sky-500 to-blue-700',
+    themePicker: 'border-cyan-900 bg-[#102a3d] text-sky-100 focus:border-cyan-400',
+    textInput: 'border-cyan-900 bg-[#061827] text-sky-50 placeholder:text-sky-400/50 focus:border-cyan-400',
+    legend: 'border-cyan-900 bg-[#0b2132] text-sky-300/70',
+    queueItem: 'border-cyan-950 bg-[#081b2a]',
+    footer: 'border-cyan-950 text-sky-400/60',
+    rowBorder: 'border-cyan-950',
+  },
+  amethyst: {
+    label: 'Amethyst',
+    swatch: '#8b5cf6',
+    isDark: true,
+    page: 'bg-[#120d1e] text-violet-50',
+    card: 'border-violet-900/70 bg-[#211632] shadow-[0_18px_55px_rgba(30,10,55,0.35)]',
+    muted: 'text-violet-300/65',
+    labelText: 'text-violet-100',
+    editorFrame: 'border-violet-900 bg-[#160f25] focus-within:border-violet-400 focus-within:ring-violet-400/20',
+    editorGutter: 'border-violet-950 bg-[#1b1230] text-violet-400/70',
+    editorText: 'text-violet-50 [&_a]:text-fuchsia-300',
+    editorPlaceholder: 'text-violet-400/60',
+    diffPanel: 'border-violet-900 bg-[#160f25] text-violet-50',
+    diffGutter: 'border-violet-950 bg-[#1b1230] text-violet-400/70',
+    secondaryButton: 'border border-violet-900 bg-[#2b1d40] text-violet-100 hover:border-violet-600 hover:bg-[#35234e]',
+    primaryButton: 'bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-lg shadow-violet-950/30 hover:from-violet-400 hover:to-fuchsia-400',
+    accentText: 'text-violet-300',
+    studioWord: 'text-violet-300/70',
+    logo: 'bg-gradient-to-br from-violet-400 via-purple-500 to-fuchsia-600',
+    themePicker: 'border-violet-900 bg-[#2b1d40] text-violet-100 focus:border-violet-400',
+    textInput: 'border-violet-900 bg-[#160f25] text-violet-50 placeholder:text-violet-400/50 focus:border-violet-400',
+    legend: 'border-violet-900 bg-[#211632] text-violet-300/70',
+    queueItem: 'border-violet-950 bg-[#1a1128]',
+    footer: 'border-violet-950 text-violet-400/60',
+    rowBorder: 'border-violet-950',
+  },
+  forest: {
+    label: 'Forest Green',
+    swatch: '#16a34a',
+    isDark: true,
+    page: 'bg-[#081710] text-emerald-50',
+    card: 'border-emerald-900/70 bg-[#11271c] shadow-[0_18px_55px_rgba(0,30,12,0.35)]',
+    muted: 'text-emerald-300/65',
+    labelText: 'text-emerald-100',
+    editorFrame: 'border-emerald-900 bg-[#091b12] focus-within:border-emerald-400 focus-within:ring-emerald-400/20',
+    editorGutter: 'border-emerald-950 bg-[#0d2116] text-emerald-400/70',
+    editorText: 'text-emerald-50 [&_a]:text-lime-300',
+    editorPlaceholder: 'text-emerald-400/60',
+    diffPanel: 'border-emerald-900 bg-[#091b12] text-emerald-50',
+    diffGutter: 'border-emerald-950 bg-[#0d2116] text-emerald-400/70',
+    secondaryButton: 'border border-emerald-900 bg-[#193322] text-emerald-100 hover:border-emerald-600 hover:bg-[#21432d]',
+    primaryButton: 'bg-gradient-to-r from-emerald-500 to-lime-500 text-white shadow-lg shadow-emerald-950/30 hover:from-emerald-400 hover:to-lime-400',
+    accentText: 'text-lime-300',
+    studioWord: 'text-emerald-300/70',
+    logo: 'bg-gradient-to-br from-emerald-400 via-green-500 to-lime-500',
+    themePicker: 'border-emerald-900 bg-[#193322] text-emerald-100 focus:border-emerald-400',
+    textInput: 'border-emerald-900 bg-[#091b12] text-emerald-50 placeholder:text-emerald-400/50 focus:border-emerald-400',
+    legend: 'border-emerald-900 bg-[#11271c] text-emerald-300/70',
+    queueItem: 'border-emerald-950 bg-[#0c1e13]',
+    footer: 'border-emerald-950 text-emerald-400/60',
+    rowBorder: 'border-emerald-950',
+  },
+  sunset: {
+    label: 'Sunset Ember',
+    swatch: '#f97316',
+    isDark: true,
+    page: 'bg-[#1b100c] text-orange-50',
+    card: 'border-orange-900/60 bg-[#2b1a13] shadow-[0_18px_55px_rgba(35,12,0,0.35)]',
+    muted: 'text-orange-200/65',
+    labelText: 'text-orange-50',
+    editorFrame: 'border-orange-900 bg-[#1b100c] focus-within:border-orange-400 focus-within:ring-orange-400/20',
+    editorGutter: 'border-orange-950 bg-[#24130d] text-orange-300/70',
+    editorText: 'text-orange-50 [&_a]:text-amber-300',
+    editorPlaceholder: 'text-orange-300/55',
+    diffPanel: 'border-orange-900 bg-[#1b100c] text-orange-50',
+    diffGutter: 'border-orange-950 bg-[#24130d] text-orange-300/70',
+    secondaryButton: 'border border-orange-900 bg-[#3a2419] text-orange-50 hover:border-orange-600 hover:bg-[#4a2b1b]',
+    primaryButton: 'bg-gradient-to-r from-orange-500 to-rose-500 text-white shadow-lg shadow-orange-950/30 hover:from-orange-400 hover:to-rose-400',
+    accentText: 'text-amber-300',
+    studioWord: 'text-orange-200/70',
+    logo: 'bg-gradient-to-br from-amber-300 via-orange-500 to-rose-600',
+    themePicker: 'border-orange-900 bg-[#3a2419] text-orange-50 focus:border-orange-400',
+    textInput: 'border-orange-900 bg-[#1b100c] text-orange-50 placeholder:text-orange-300/50 focus:border-orange-400',
+    legend: 'border-orange-900 bg-[#2b1a13] text-orange-200/70',
+    queueItem: 'border-orange-950 bg-[#24140e]',
+    footer: 'border-orange-950 text-orange-300/60',
+    rowBorder: 'border-orange-950',
+  },
+  rose: {
+    label: 'Rose Quartz',
+    swatch: '#e879a8',
+    isDark: true,
+    page: 'bg-[#1b0d18] text-rose-50',
+    card: 'border-rose-900/60 bg-[#2a1726] shadow-[0_18px_55px_rgba(35,0,20,0.35)]',
+    muted: 'text-rose-200/65',
+    labelText: 'text-rose-50',
+    editorFrame: 'border-rose-900 bg-[#1a0e18] focus-within:border-pink-400 focus-within:ring-pink-400/20',
+    editorGutter: 'border-rose-950 bg-[#241221] text-rose-300/70',
+    editorText: 'text-rose-50 [&_a]:text-pink-300',
+    editorPlaceholder: 'text-rose-300/55',
+    diffPanel: 'border-rose-900 bg-[#1a0e18] text-rose-50',
+    diffGutter: 'border-rose-950 bg-[#241221] text-rose-300/70',
+    secondaryButton: 'border border-rose-900 bg-[#3a2033] text-rose-50 hover:border-rose-600 hover:bg-[#4a2840]',
+    primaryButton: 'bg-gradient-to-r from-rose-500 to-pink-500 text-white shadow-lg shadow-rose-950/30 hover:from-rose-400 hover:to-pink-400',
+    accentText: 'text-pink-300',
+    studioWord: 'text-rose-200/70',
+    logo: 'bg-gradient-to-br from-pink-300 via-rose-500 to-purple-600',
+    themePicker: 'border-rose-900 bg-[#3a2033] text-rose-50 focus:border-pink-400',
+    textInput: 'border-rose-900 bg-[#1a0e18] text-rose-50 placeholder:text-rose-300/50 focus:border-pink-400',
+    legend: 'border-rose-900 bg-[#2a1726] text-rose-200/70',
+    queueItem: 'border-rose-950 bg-[#22111e]',
+    footer: 'border-rose-950 text-rose-300/60',
+    rowBorder: 'border-rose-950',
+  },
+};
 
 const ALLOWED_TAGS = new Set([
   'b',
@@ -1987,12 +2201,12 @@ const RichTextEditor = ({
   html,
   onHtmlChange,
   placeholder,
-  isDark,
+  palette,
 }: {
   html: string;
   onHtmlChange: (newHtml: string) => void;
   placeholder: string;
-  isDark: boolean;
+  palette: ThemePalette;
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
@@ -2199,8 +2413,8 @@ const safeClipboardText = clipboardText;
   );
 
   return (
-    <div className={`relative overflow-hidden rounded-2xl border shadow-inner transition focus-within:ring-2 ${isDark ? 'border-slate-700 bg-[#0b1220] focus-within:border-cyan-400 focus-within:ring-cyan-400/20' : 'border-slate-200 bg-white focus-within:border-blue-500 focus-within:ring-blue-500/15'}`}>
-      <div className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-12 overflow-hidden border-r text-right ${isDark ? 'border-slate-800 bg-slate-900/75 text-slate-500' : 'border-slate-100 bg-slate-50 text-slate-400'}`}>
+    <div className={`relative overflow-hidden rounded-2xl border shadow-inner transition focus-within:ring-2 ${palette.editorFrame}`}>
+      <div className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-12 overflow-hidden border-r text-right ${palette.editorGutter}`}>
         <div ref={gutterRef} className="py-5 text-[11px] leading-7 tabular-nums">
           {Array.from({ length: lineCount }, (_, index) => (
             <div key={index} className="h-7 px-2">{index + 1}</div>
@@ -2217,13 +2431,13 @@ const safeClipboardText = clipboardText;
         dir="auto"
         style={{ unicodeBidi: 'plaintext', tabSize: 4 }}
         spellCheck
-        className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto whitespace-pre-wrap py-5 pl-16 pr-5 text-start text-sm leading-7 shadow-inner outline-none transition [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline [&_div]:m-0 [&_p]:m-0 [&_div]:min-h-7 [&_p]:min-h-7 ${isDark ? 'text-slate-100 [&_a]:text-cyan-300' : 'text-slate-800 [&_a]:text-blue-700'}`}
+        className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto whitespace-pre-wrap py-5 pl-16 pr-5 text-start text-sm leading-7 shadow-inner outline-none transition [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline [&_div]:m-0 [&_p]:m-0 [&_div]:min-h-7 [&_p]:min-h-7 ${palette.editorText}`}
         onInput={handleInput}
         onPaste={handlePaste}
         onScroll={syncGutterScroll}
       />
       {isEmpty && (
-        <div className={`pointer-events-none absolute left-16 top-5 text-sm leading-7 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+        <div className={`pointer-events-none absolute left-16 top-5 text-sm leading-7 ${palette.editorPlaceholder}`}>
           {placeholder}
         </div>
       )}
@@ -2239,7 +2453,7 @@ const TextCompare = () => {
   const [diffResult, setDiffResult] = useState<DiffResult | null>(null);
   const [isEditing, setIsEditing] = useState(true);
   const [isIdentical, setIsIdentical] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setTheme] = useState<AppTheme>('midnight');
   const [formLabel, setFormLabel] = useState('');
   const [languageLabel, setLanguageLabel] = useState('');
   const [reviewItems, setReviewItems] = useState<SavedComparison[]>([]);
@@ -2250,32 +2464,31 @@ const TextCompare = () => {
   useEffect(() => {
     try {
       const savedTheme = window.localStorage.getItem('diff-checker-theme');
-      if (savedTheme === 'light' || savedTheme === 'dark') setTheme(savedTheme);
+      if (savedTheme === 'dark') setTheme('midnight');
+      else if (savedTheme && Object.prototype.hasOwnProperty.call(THEME_PALETTES, savedTheme)) {
+        setTheme(savedTheme as AppTheme);
+      }
     } catch {
       // The app still works normally when browser storage is unavailable.
     }
   }, []);
 
-  const isDark = theme === 'dark';
-  const pageSurface = isDark
-    ? 'bg-[#080d18] text-slate-100'
-    : 'bg-slate-100 text-slate-900';
-  const cardSurface = isDark
-    ? 'border-slate-800 bg-[#111a2a] shadow-[0_18px_55px_rgba(0,0,0,0.22)]'
-    : 'border-slate-200 bg-white shadow-[0_18px_55px_rgba(15,23,42,0.06)]';
-  const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
-  const labelText = isDark ? 'text-slate-200' : 'text-slate-700';
+  const palette = THEME_PALETTES[theme];
+  const isDark = palette.isDark;
+  const pageSurface = palette.page;
+  const cardSurface = palette.card;
+  const mutedText = palette.muted;
+  const labelText = palette.labelText;
 
-  const toggleTheme = () => {
-    setTheme((current) => {
-      const next = current === 'dark' ? 'light' : 'dark';
-      try {
-        window.localStorage.setItem('diff-checker-theme', next);
-      } catch {
-        // Theme switching remains available for this session.
-      }
-      return next;
-    });
+  const handleThemeChange = (nextTheme: AppTheme) => {
+    setTheme(nextTheme);
+    try {
+      // The preference is local to this browser profile. Other visitors retain
+      // the default Midnight theme because no shared server setting is changed.
+      window.localStorage.setItem('diff-checker-theme', nextTheme);
+    } catch {
+      // Theme switching remains available for this session.
+    }
   };
 
   const saveHistory = (left: string, right: string) => {
@@ -2445,25 +2658,22 @@ const TextCompare = () => {
 
   const buttonBase =
     'inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-40';
-  const btnPrimary =
-    buttonBase + ' bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-lg shadow-emerald-950/20 hover:-translate-y-0.5 hover:from-emerald-400 hover:to-teal-400';
-  const btnSecondary = buttonBase + (isDark
-    ? ' border border-slate-700 bg-slate-800/80 text-slate-100 hover:border-slate-500 hover:bg-slate-700'
-    : ' border border-slate-200 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50');
+  const btnPrimary = buttonBase + ' hover:-translate-y-0.5 ' + palette.primaryButton;
+  const btnSecondary = buttonBase + ' ' + palette.secondaryButton;
   const btnDanger = buttonBase + (isDark
     ? ' border border-rose-900/70 bg-rose-950/50 text-rose-200 hover:bg-rose-900/70'
     : ' border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100');
 
   const renderDiffPanel = (lines: DiffLine[], side: 'left' | 'right') => (
-    <div className={`max-h-[62vh] min-h-[280px] overflow-auto rounded-2xl border text-sm shadow-inner ${isDark ? 'border-slate-700 bg-[#0b1220] text-slate-100' : 'border-slate-200 bg-white text-slate-800'}`}>
+    <div className={`max-h-[62vh] min-h-[280px] overflow-auto rounded-2xl border text-sm shadow-inner ${palette.diffPanel}`}>
       {lines.map((line, index) => (
         <div
           key={`${side}-${index}`}
-          className={`flex min-h-[34px] border-b last:border-b-0 ${isDark ? 'border-slate-800' : 'border-slate-100'} ${getLineClassName(line.type, side, isDark)} ${line.type === 'line_break_change' && !line.text ? (isDark ? 'bg-emerald-950/30' : 'bg-emerald-50') : ''}`}
+          className={`flex min-h-[34px] border-b last:border-b-0 ${palette.rowBorder} ${getLineClassName(line.type, side, isDark)} ${line.type === 'line_break_change' && !line.text ? (isDark ? 'bg-emerald-950/30' : 'bg-emerald-50') : ''}`}
           dir="auto"
           style={{ unicodeBidi: 'plaintext' }}
         >
-          <span className={`w-11 shrink-0 border-r px-2 py-1.5 text-right text-[11px] tabular-nums select-none ${isDark ? 'border-slate-800 bg-slate-900/70 text-slate-500' : 'border-slate-200 bg-slate-50 text-slate-400'}`}>
+          <span className={`w-11 shrink-0 border-r px-2 py-1.5 text-right text-[11px] tabular-nums select-none ${palette.diffGutter}`}>
             {line.lineNumber ?? ''}
           </span>
           <span className="min-w-0 flex-1 px-3 py-1.5 break-words whitespace-pre-wrap leading-6">
@@ -2537,7 +2747,7 @@ const TextCompare = () => {
       ['bg-rose-300', 'Line removed'],
     ];
     return (
-      <div className={`flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border px-4 py-3 text-xs ${isDark ? 'border-slate-800 bg-[#111a2a] text-slate-400' : 'border-slate-200 bg-white text-slate-500'}`}>
+      <div className={`flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border px-4 py-3 text-xs ${palette.legend}`}>
         <span className={`font-bold uppercase tracking-[0.14em] ${mutedText}`}>Change legend</span>
         {legendItems.map(([color, label]) => (
           <span key={label} className="flex items-center gap-2">
@@ -2562,31 +2772,41 @@ const TextCompare = () => {
       <div className="mx-auto flex w-full max-w-[1680px] flex-col gap-6 px-4 py-5 sm:px-6 sm:py-7 lg:px-10 lg:py-9">
         <header className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-4">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400 via-blue-500 to-violet-600 text-white shadow-lg shadow-blue-950/30">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${palette.logo} text-white shadow-lg shadow-blue-950/30">
               <Sparkles size={22} strokeWidth={2.2} />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <p className={`text-[10px] font-bold uppercase tracking-[0.24em] ${isDark ? 'text-cyan-300' : 'text-blue-600'}`}>Precision workspace</p>
+                <p className={`text-[10px] font-bold uppercase tracking-[0.24em] ${palette.accentText}`}>Precision workspace</p>
                 <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${isDark ? 'bg-emerald-400/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>Ready</span>
               </div>
               <h1 className="mt-1 text-2xl font-black tracking-tight sm:text-3xl">
-                Diff Checker <span className={`font-semibold ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>Studio</span>
+                Diff Checker <span className={`font-semibold ${palette.studioWord}`}>Studio</span>
               </h1>
               <p className={`mt-1 text-xs sm:text-sm ${mutedText}`}>Review every detail. Spot exact changes with confidence.</p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className={`inline-flex items-center justify-center gap-2 self-start rounded-xl border px-4 py-2.5 text-sm font-semibold shadow-sm transition hover:-translate-y-0.5 sm:self-auto ${isDark ? 'border-slate-700 bg-slate-800/80 text-slate-100 hover:bg-slate-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
-            aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-            title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-          >
-            {isDark ? <Sun size={16} /> : <Moon size={16} />}
-            {isDark ? 'Light mode' : 'Dark mode'}
-          </button>
+          <label className={`inline-flex items-center gap-2 self-start rounded-xl border px-3 py-2.5 text-sm font-semibold shadow-sm transition sm:self-auto ${palette.themePicker}`}>
+            <Palette size={16} />
+            <span className="sr-only">Workspace theme</span>
+            <select
+              value={theme}
+              onChange={(event) => handleThemeChange(event.target.value as AppTheme)}
+              className="max-w-[155px] cursor-pointer bg-transparent text-sm font-semibold outline-none"
+              aria-label="Workspace theme"
+              title="Choose your personal workspace theme"
+            >
+              <option value="midnight">Midnight · Default</option>
+              <option value="light">Cloud Light</option>
+              <option value="ocean">Ocean Blue</option>
+              <option value="amethyst">Amethyst</option>
+              <option value="forest">Forest Green</option>
+              <option value="sunset">Sunset Ember</option>
+              <option value="rose">Rose Quartz</option>
+            </select>
+            <span className="h-3 w-3 rounded-full ring-1 ring-white/20" style={{ backgroundColor: palette.swatch }} />
+          </label>
         </header>
 
         <section className={`rounded-2xl border p-3 shadow-xl sm:p-4 ${cardSurface}`}>
@@ -2656,7 +2876,7 @@ const TextCompare = () => {
             {showReviewSet && (
               <div className="mt-3 grid grid-cols-1 gap-2 lg:grid-cols-2">
                 {reviewItems.map((item, index) => (
-                  <div key={item.id} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${isDark ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50'}`}>
+                  <div key={item.id} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${palette.queueItem}`}>
                     <div className="min-w-0">
                       <p className={`truncate text-sm font-bold ${labelText}`}>{index + 1}. {item.formLabel}</p>
                       <p className={`mt-1 text-xs ${mutedText}`}>{item.language} · {item.identical ? 'No differences' : 'Differences to review'}</p>
@@ -2681,7 +2901,7 @@ const TextCompare = () => {
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <label className="flex flex-col gap-1.5">
                 <span className={`text-xs font-semibold ${labelText}`}>Form / SLD ID / context</span>
-                <input value={formLabel} onChange={(event) => setFormLabel(event.target.value)} placeholder="e.g. SLD-12345 · Discharge Survey" className={`rounded-xl border px-3 py-2.5 text-sm outline-none focus:ring-2 ${isDark ? 'border-slate-700 bg-slate-950/70 text-slate-100 placeholder:text-slate-500 focus:border-cyan-400' : 'border-slate-200 bg-white text-slate-800 placeholder:text-slate-400 focus:border-blue-500'}`} />
+                <input value={formLabel} onChange={(event) => setFormLabel(event.target.value)} placeholder="e.g. SLD-12345 · Discharge Survey" className={`rounded-xl border px-3 py-2.5 text-sm outline-none focus:ring-2 ${palette.textInput}`} />
               </label>
               <label className="flex flex-col gap-1.5">
                 <span className={`text-xs font-semibold ${labelText}`}>Language</span>
@@ -2714,7 +2934,7 @@ const TextCompare = () => {
                 html={leftHtml}
                 onHtmlChange={handleLeftHtmlChange}
                 placeholder="Paste or type the original text here..."
-                isDark={isDark}
+                palette={palette}
               />
               <p className={`mt-3 text-[11px] ${mutedText}`}>Paste from Word or your source document. Supported text formatting is preserved.</p>
             </div>
@@ -2736,7 +2956,7 @@ const TextCompare = () => {
                 html={rightHtml}
                 onHtmlChange={handleRightHtmlChange}
                 placeholder="Paste or type the changed text here..."
-                isDark={isDark}
+                palette={palette}
               />
               <p className={`mt-3 text-[11px] ${mutedText}`}>Your revised version goes here. Compare to highlight letter and formatting changes.</p>
             </div>
@@ -2749,7 +2969,7 @@ const TextCompare = () => {
                 <p className={`mt-1 text-xs ${mutedText}`}>Strict matching for accents, symbols, punctuation, tabs, spaces, NBSPs, zero-width marks and direction controls.</p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
-                <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-sm font-semibold ${isDark ? 'border-slate-700 bg-slate-800/80 text-slate-100' : 'border-slate-200 bg-white text-slate-700'}`}>
+                <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-sm font-semibold ${palette.secondaryButton}`}>
                   <input
                     type="checkbox"
                     checked={showOnlyMistakes}
@@ -2798,7 +3018,7 @@ const TextCompare = () => {
           </section>
         ) : null}
 
-        <footer className={`flex flex-col gap-2 border-t pt-4 text-[11px] sm:flex-row sm:items-center sm:justify-between ${isDark ? 'border-slate-800 text-slate-500' : 'border-slate-200 text-slate-500'}`}>
+        <footer className={`flex flex-col gap-2 border-t pt-4 text-[11px] sm:flex-row sm:items-center sm:justify-between ${palette.footer}`}>
           <span>Diff Checker Studio · Precision text and formatting review</span>
           <span className="flex items-center gap-2"><span className="rounded-md border border-current/20 px-1.5 py-0.5 font-semibold">Ctrl + Enter</span> to compare · Theme preference is saved on this device</span>
         </footer>
