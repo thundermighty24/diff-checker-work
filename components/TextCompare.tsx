@@ -468,6 +468,7 @@ html = html.replace(
 return html.trim();
 };
 
+// Word paragraph handling keeps layout DIV fragments together while retaining explicit BR returns.
 const sanitizeHtml = (html: string, options: { mergeDivParagraphFragments?: boolean } = {}): string => {
   // Extract class-based CSS rules before stripping (Excel uses <style> blocks)
   const classStyles: Record<string, Record<string, string>> = {};
