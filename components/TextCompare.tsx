@@ -39,6 +39,13 @@ interface DiffResult {
   explanations: DiffExplanation[];
 }
 
+interface UnicodeSelfTestResult {
+  name: string;
+  passed: boolean;
+  expected: string;
+  actual: string;
+}
+
 interface SavedComparison {
   id: string;
   formLabel: string;
@@ -1522,7 +1529,29 @@ const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
   // ── Shared helpers for marker-based line-break handling ──
   // These are used by both the pre-check (same text, different breaks)
   // and emitChunk (misaligned lines with text + break changes).
-  const LINE_BREAK_MARKER = '\u21B5'; // ↵
+  // Use a marker that cannot collide with a real symbol in either source text.
+  // A visible return symbol such as ↵ may legitimately occur in survey content.
+  const allSourceText = [...leftLines, ...rightLines].map((line) => line.text).join('');
+  let LINE_BREAK_MARKER = '';
+  for (let codePoint = 0xE000; codePoint <= 0xF8FF; codePoint++) {
+    const candidate = String.fromCharCode(codePoint);
+    if (!allSourceText.includes(candidate)) {
+      LINE_BREAK_MARKER = candidate;
+      break;
+    }
+  }
+  if (!LINE_BREAK_MARKER) {
+    for (let codePoint = 0xF0000; codePoint <= 0xFFFFD; codePoint++) {
+      const candidate = String.fromCodePoint(codePoint);
+      if (!allSourceText.includes(candidate)) {
+        LINE_BREAK_MARKER = candidate;
+        break;
+      }
+    }
+  }
+  if (!LINE_BREAK_MARKER) {
+    throw new Error('Unable to allocate an internal line-break marker.');
+  }
   const markerRe = new RegExp(LINE_BREAK_MARKER, 'g');
 
   const joinWithMarkers = (lines: HtmlLine[]): HtmlLine => {
@@ -2484,6 +2513,7 @@ const TextCompare = () => {
   const [showReviewSet, setShowReviewSet] = useState(true);
   const [showInvisible, setShowInvisible] = useState(false);
   const [showOnlyMistakes, setShowOnlyMistakes] = useState(false);
+  const [unicodeSelfTestResults, setUnicodeSelfTestResults] = useState<UnicodeSelfTestResult[] | null>(null);
 
   useEffect(() => {
     try {
@@ -2555,6 +2585,54 @@ const TextCompare = () => {
       result.right.every((line) => line.type === 'unchanged');
     setIsIdentical(identical);
   }, [leftHtml, rightHtml]);
+
+  const handleRunUnicodeSelfCheck = () => {
+    const toHtml = (text: string) =>
+      text.split(/\r\n|\r|\n/).map(escapeHtmlText).join('<br>');
+    const cases = [
+      { name: 'Arabic — identical text', left: 'مرحبا بالعالم', right: 'مرحبا بالعالم', expectedDifference: false },
+      { name: 'Arabic — diacritic change', left: 'عَلَم', right: 'عَالَم', expectedDifference: true },
+      { name: 'Arabic/Persian — ZWNJ control', left: 'می‌روم', right: 'میروم', expectedDifference: true },
+      { name: 'Chinese — character change', left: '你好世界', right: '你好世間', expectedDifference: true },
+      { name: 'Japanese — kana/character change', left: 'こんにちは', right: 'こんばんは', expectedDifference: true },
+      { name: 'Russian — Cyrillic letter change', left: 'привет', right: 'привёт', expectedDifference: true },
+      { name: 'Hindi — punctuation change', left: 'नमस्ते', right: 'नमस्ते।', expectedDifference: true },
+      { name: 'Bengali — character change', left: 'বাংলা ভাষা', right: 'বাংলা ভাসা', expectedDifference: true },
+      { name: 'Thai — character change', left: 'ภาษาไทย', right: 'ภาษาไท', expectedDifference: true },
+      { name: 'Hebrew — vowel marks', left: 'שָׁלוֹם', right: 'שלום', expectedDifference: true },
+      { name: 'Unicode NFC/NFD — composed accent', left: 'café', right: 'cafe\u0301', expectedDifference: true },
+      { name: 'Whitespace — normal vs NBSP', left: 'hello world', right: 'hello\u00A0world', expectedDifference: true },
+      { name: 'Invisible — zero-width space', left: 'abcdef', right: 'abc\u200Bdef', expectedDifference: true },
+      { name: 'Emoji — joined family sequence', left: '👨‍👩‍👧‍👦', right: '👨‍👩‍👦', expectedDifference: true },
+      { name: 'Mixed Arabic and Latin — identical', left: 'Order ABC - مرحبا 123', right: 'Order ABC - مرحبا 123', expectedDifference: false },
+      { name: 'Literal return symbol — not a line break', left: 'A↵B', right: 'A↵B', expectedDifference: false },
+      { name: 'Hard return — line boundary change', left: 'Alpha\nBeta', right: 'Alpha Beta', expectedDifference: true },
+      { name: 'Blank paragraph — extra return', left: 'Alpha\n\nBeta', right: 'Alpha\nBeta', expectedDifference: true },
+    ];
+
+    const results = cases.map((testCase) => {
+      try {
+        const result = computeDiff(toHtml(testCase.left), toHtml(testCase.right));
+        const hasDifference = [...result.left, ...result.right].some((line) => line.type !== 'unchanged');
+        const passed = hasDifference === testCase.expectedDifference;
+        return {
+          name: testCase.name,
+          passed,
+          expected: testCase.expectedDifference ? 'Difference detected' : 'No difference',
+          actual: hasDifference ? 'Difference detected' : 'No difference',
+        };
+      } catch (error) {
+        return {
+          name: testCase.name,
+          passed: false,
+          expected: testCase.expectedDifference ? 'Difference detected' : 'No difference',
+          actual: error instanceof Error ? 'Error: ' + error.message : 'Unexpected error',
+        };
+      }
+    });
+
+    setUnicodeSelfTestResults(results);
+  };
 
   const handleSaveToReviewSet = () => {
     if (!diffResult) return;
@@ -2857,6 +2935,9 @@ const TextCompare = () => {
         <section className={`rounded-2xl border p-3 shadow-xl sm:p-4 ${cardSurface}`}>
           <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
             <div className="flex flex-wrap items-center gap-2">
+              <Button onPress={handleRunUnicodeSelfCheck} className={btnSecondary}>
+                <ShieldCheck size={15} /> Unicode self-check
+              </Button>
               <Button onPress={handleCompare} className={btnPrimary} isDisabled={!leftHtml.trim() || !rightHtml.trim()}>
                 <FileText size={16} />
                 Compare texts
@@ -2895,6 +2976,40 @@ const TextCompare = () => {
             </div>
           </div>
         </section>
+
+        {unicodeSelfTestResults && (
+          <section className={`rounded-2xl border p-4 ${cardSurface}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className={`text-sm font-bold ${labelText}`}>Multilingual Unicode self-check</p>
+                <p className={`mt-1 text-xs ${mutedText}`}>
+                  {unicodeSelfTestResults.filter((item) => item.passed).length} of {unicodeSelfTestResults.length} checks passed in this browser.
+                  This verifies character-difference handling, not translation meaning or linguistic quality.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${unicodeSelfTestResults.every((item) => item.passed) ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'}`}>
+                  {unicodeSelfTestResults.every((item) => item.passed) ? 'All checks passed' : 'Review failed checks'}
+                </span>
+                <Button onPress={handleRunUnicodeSelfCheck} className={btnSecondary}>Run again</Button>
+                <Button onPress={() => setUnicodeSelfTestResults(null)} className={btnSecondary}>Hide</Button>
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+              {unicodeSelfTestResults.map((item) => (
+                <div key={item.name} className={`flex items-start justify-between gap-3 rounded-xl border px-3 py-2 ${palette.queueItem}`}>
+                  <div className="min-w-0">
+                    <p className={`text-xs font-semibold ${labelText}`}>{item.name}</p>
+                    <p className={`mt-1 text-[11px] ${mutedText}`}>Expected: {item.expected} · Actual: {item.actual}</p>
+                  </div>
+                  <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-bold ${item.passed ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'}`}>
+                    {item.passed ? 'PASS' : 'FAIL'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {!isEditing && isIdentical && (
           <div className={`flex items-center gap-3 rounded-2xl border px-4 py-3 ${isDark ? 'border-emerald-800/70 bg-emerald-950/30 text-emerald-200' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
