@@ -1,6 +1,7 @@
 import { Button, Label } from 'react-aria-components';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, Check, Copy, Eraser, Eye, EyeOff, FileText, ListChecks, Palette, PencilLine, Plus, RotateCcw, RotateCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
+import Head from 'next/head';
+import { ArrowLeftRight, Check, ChevronDown, Copy, Eraser, Eye, EyeOff, FileText, ListChecks, Palette, PencilLine, Plus, RotateCcw, RotateCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 
 type ChangeType =
   | 'text_change'
@@ -2509,6 +2510,7 @@ const TextCompare = () => {
   const [theme, setTheme] = useState<AppTheme>('midnight');
   const [formLabel, setFormLabel] = useState('');
   const [languageLabel, setLanguageLabel] = useState('');
+  const [showSurveyDetails, setShowSurveyDetails] = useState(false);
   const [reviewItems, setReviewItems] = useState<SavedComparison[]>([]);
   const [showReviewSet, setShowReviewSet] = useState(true);
   const [showInvisible, setShowInvisible] = useState(false);
@@ -2964,6 +2966,10 @@ const TextCompare = () => {
         }
       }}
     >
+      <Head>
+        <title>Diff Checker 2.0</title>
+        <meta name="description" content="Diff Checker 2.0 — precise multilingual text and formatting comparison." />
+      </Head>
       <div className="mx-auto flex w-full max-w-[1680px] flex-col gap-6 px-4 py-5 sm:px-6 sm:py-7 lg:px-10 lg:py-9">
         <header className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-4">
@@ -2976,7 +2982,7 @@ const TextCompare = () => {
                 <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${isDark ? 'bg-emerald-400/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>Ready</span>
               </div>
               <h1 className="mt-1 text-2xl font-black tracking-tight sm:text-3xl">
-                Diff Checker <span className={`font-semibold ${palette.studioWord}`}>Studio</span>
+                Diff Checker <span className={`font-semibold ${palette.studioWord}`}>2.0</span>
               </h1>
               <p className={`mt-1 text-xs sm:text-sm ${mutedText}`}>Review every detail. Spot exact changes with confidence.</p>
             </div>
@@ -3125,25 +3131,54 @@ const TextCompare = () => {
         )}
 
         {isEditing && (
-          <section className={`rounded-2xl border p-4 ${cardSurface}`}>
-            <div className="mb-3">
-              <p className={`text-sm font-bold ${labelText}`}>Survey form details</p>
-              <p className={`mt-1 text-xs ${mutedText}`}>Label each pair so you can track the same survey context across 53+ languages.</p>
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <label className="flex flex-col gap-1.5">
-                <span className={`text-xs font-semibold ${labelText}`}>Form / SLD ID / context</span>
-                <input value={formLabel} onChange={(event) => setFormLabel(event.target.value)} placeholder="e.g. SLD-12345 · Discharge Survey" className={`rounded-xl border px-3 py-2.5 text-sm outline-none focus:ring-2 ${palette.textInput}`} />
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className={`text-xs font-semibold ${labelText}`}>Language</span>
-                <input list="survey-review-languages" value={languageLabel} onChange={(event) => setLanguageLabel(event.target.value)} placeholder="Arabic, Chinese, Russian, Japanese..." className={`rounded-xl border px-3 py-2.5 text-sm outline-none focus:ring-2 ${isDark ? 'border-slate-700 bg-slate-950/70 text-slate-100 placeholder:text-slate-500 focus:border-cyan-400' : 'border-slate-200 bg-white text-slate-800 placeholder:text-slate-400 focus:border-blue-500'}`} />
-                <datalist id="survey-review-languages">
-                  {['Arabic','Bengali','Bulgarian','Burmese','Chinese (Simplified)','Chinese (Traditional)','Croatian','Czech','Danish','Dutch','English','Estonian','Finnish','French','German','Greek','Gujarati','Hebrew','Hindi','Hungarian','Indonesian','Italian','Japanese','Kannada','Khmer','Korean','Lao','Latvian','Lithuanian','Malay','Malayalam','Marathi','Nepali','Norwegian','Persian','Polish','Portuguese (Brazil)','Portuguese (Portugal)','Punjabi','Romanian','Russian','Serbian','Sinhala','Slovak','Slovenian','Spanish','Swahili','Swedish','Tamil','Telugu','Thai','Turkish','Ukrainian','Urdu','Vietnamese'].map((language) => <option key={language} value={language} />)}
-                </datalist>
-              </label>
-            </div>
-            <p className={`mt-3 text-[11px] ${mutedText}`}>Arabic, Hebrew, Urdu and mixed-script text are displayed with automatic text direction.</p>
+          <section className={`overflow-hidden rounded-2xl border ${cardSurface}`}>
+            <button
+              type="button"
+              onClick={() => setShowSurveyDetails((current) => !current)}
+              aria-expanded={showSurveyDetails}
+              aria-controls="survey-form-details-panel"
+              className={`flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${palette.accentText}`}
+            >
+              <span className="flex min-w-0 items-center gap-3">
+                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${palette.stepOne}`}>
+                  <FileText size={17} />
+                </span>
+                <span className="min-w-0">
+                  <span className={`block text-sm font-bold ${labelText}`}>Survey form details</span>
+                  <span className={`mt-0.5 block text-xs ${mutedText}`}>
+                    {formLabel || languageLabel
+                      ? [formLabel, languageLabel].filter(Boolean).join(' · ')
+                      : 'Optional form ID and language labels · Click to expand'}
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                size={18}
+                className={`shrink-0 transition-transform duration-200 ${showSurveyDetails ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {showSurveyDetails && (
+              <div id="survey-form-details-panel" className={`border-t px-4 pb-4 pt-4 ${palette.rowBorder}`}>
+                <div className="mb-3">
+                  <p className={`text-xs ${mutedText}`}>Label each pair so you can track the same survey context across 53+ languages.</p>
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <label className="flex flex-col gap-1.5">
+                    <span className={`text-xs font-semibold ${labelText}`}>Form / SLD ID / context</span>
+                    <input value={formLabel} onChange={(event) => setFormLabel(event.target.value)} placeholder="e.g. SLD-12345 · Discharge Survey" className={`rounded-xl border px-3 py-2.5 text-sm outline-none focus:ring-2 ${palette.textInput}`} />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className={`text-xs font-semibold ${labelText}`}>Language</span>
+                    <input list="survey-review-languages" value={languageLabel} onChange={(event) => setLanguageLabel(event.target.value)} placeholder="Arabic, Chinese, Russian, Japanese..." className={`rounded-xl border px-3 py-2.5 text-sm outline-none focus:ring-2 ${palette.textInput}`} />
+                    <datalist id="survey-review-languages">
+                      {['Arabic','Bengali','Bulgarian','Burmese','Chinese (Simplified)','Chinese (Traditional)','Croatian','Czech','Danish','Dutch','English','Estonian','Finnish','French','German','Greek','Gujarati','Hebrew','Hindi','Hungarian','Indonesian','Italian','Japanese','Kannada','Khmer','Korean','Lao','Latvian','Lithuanian','Malay','Malayalam','Marathi','Nepali','Norwegian','Persian','Polish','Portuguese (Brazil)','Portuguese (Portugal)','Punjabi','Romanian','Serbian','Sinhala','Slovak','Slovenian','Spanish','Swahili','Swedish','Tamil','Telugu','Thai','Turkish','Ukrainian','Urdu','Vietnamese'].map((language) => <option key={language} value={language} />)}
+                    </datalist>
+                  </label>
+                </div>
+                <p className={`mt-3 text-[11px] ${mutedText}`}>Arabic, Hebrew, Urdu and mixed-script text are displayed with automatic text direction.</p>
+              </div>
+            )}
           </section>
         )}
 
@@ -3251,7 +3286,7 @@ const TextCompare = () => {
         ) : null}
 
         <footer className={`flex flex-col gap-2 border-t pt-4 text-[11px] sm:flex-row sm:items-center sm:justify-between ${palette.footer}`}>
-          <span>Diff Checker Studio · Precision text and formatting review</span>
+          <span>Diff Checker 2.0 · Precision text and formatting review</span>
           <span className="flex items-center gap-2"><span className="rounded-md border border-current/20 px-1.5 py-0.5 font-semibold">Ctrl + Enter</span> to compare · Theme preference is saved on this device</span>
         </footer>
       </div>
