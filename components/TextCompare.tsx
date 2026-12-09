@@ -2354,6 +2354,7 @@ const safeClipboardText = clipboardText;
           .replace(/\r\n|\r|\n/g, '<br>');
 
       if (clipboardHtml) {
+        const isDiffCheckerCopy = /data-diff-checker-copy\s*=\s*[\"']true[\"']/i.test(clipboardHtml);
         const looksLikeExcel =
           /<table/i.test(clipboardHtml) ||
           /Microsoft Excel/i.test(clipboardHtml) ||
@@ -2367,7 +2368,13 @@ const safeClipboardText = clipboardText;
           ? excelClipboardHtmlToEditorHtml(clipboardHtml)
           : null;
 
-        if (excelHtml !== null) {
+        if (isDiffCheckerCopy) {
+          // This fragment was already sanitised by our own Copy button.
+          // Extract it verbatim rather than normalising it a second time.
+          const parsedClipboard = new DOMParser().parseFromString(clipboardHtml, 'text/html');
+          const internalWrapper = parsedClipboard.querySelector('[data-diff-checker-copy="true"]');
+          cleanedHtml = internalWrapper?.innerHTML ?? plainTextToHtml(safeClipboardText);
+        } else if (excelHtml !== null) {
           cleanedHtml = excelHtml;
         } else {
           // Word and survey-translator HTML: preserve block paragraphs, explicit
@@ -2385,6 +2392,7 @@ const safeClipboardText = clipboardText;
         const hasMeaningfulFormatting = /<(b|strong|i|em|u|s|strike|sub|sup|a)\b/i.test(cleanedHtml);
 
         if (
+          !isDiffCheckerCopy &&
           excelHtml === null &&
           !hasMeaningfulFormatting &&
           plainBreakCount > htmlBreakCount
@@ -2659,7 +2667,7 @@ const TextCompare = () => {
       if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
         const clipboardItem = new ClipboardItem({
           'text/plain': new Blob([plainText], { type: 'text/plain' }),
-          'text/html': new Blob([canonicalHtml], { type: 'text/html' }),
+          'text/html': new Blob(['<div data-diff-checker-copy="true">' + canonicalHtml + '</div>'], { type: 'text/html' }),
         });
         await navigator.clipboard.write([clipboardItem]);
       } else {
