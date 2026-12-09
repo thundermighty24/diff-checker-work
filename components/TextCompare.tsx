@@ -886,9 +886,25 @@ const stripHtml = (html: string): string => {
 };
 
 const htmlToLines = (html: string): HtmlLine[] => {
-  // Use one canonical HTML representation for both comparison and line gutters.
-  // The sanitizer removes contentEditable's synthetic trailing BR per block,
-  // while retaining explicit BRs and empty paragraphs.
+  // Next.js pre-renders client components on the server as well. During that
+  // pass there is no document/DOMParser, so use a small markup-only fallback.
+  // In the browser, keep using the full sanitizer and DOM parser so Word,
+  // Excel and survey-tool clipboard structures are handled consistently.
+  if (typeof document === 'undefined') {
+    const serverText = html
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:div|p)\s*>/gi, '\n')
+      .replace(/<[^>]*>/g, '')
+      .replace(/&nbsp;/gi, '\u00A0')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>');
+    return serverText.split(/\r\n|\r|\n/).map((text) => ({
+      html: escapeHtmlText(text),
+      text,
+    }));
+  }
+
   const canonicalHtml = sanitizeHtml(html);
   return canonicalHtml.split(/<br\s*\/?>/gi).map((part) => ({
     html: part,
