@@ -2589,30 +2589,102 @@ const TextCompare = () => {
   const handleRunUnicodeSelfCheck = () => {
     const toHtml = (text: string) =>
       text.split(/\r\n|\r|\n/).map(escapeHtmlText).join('<br>');
-    const cases = [
+
+    type SelfCheckCase = {
+      name: string;
+      left: string;
+      right: string;
+      expectedDifference: boolean;
+      scenario?: 'word-layout-wrappers' | 'word-paragraphs' | 'excel-identical' | 'excel-cell-change' | 'translator-multiline';
+    };
+
+    const cases: SelfCheckCase[] = [
       { name: 'Arabic — identical text', left: 'مرحبا بالعالم', right: 'مرحبا بالعالم', expectedDifference: false },
       { name: 'Arabic — diacritic change', left: 'عَلَم', right: 'عَالَم', expectedDifference: true },
       { name: 'Arabic/Persian — ZWNJ control', left: 'می‌روم', right: 'میروم', expectedDifference: true },
+      { name: 'Arabic — punctuation change', left: 'كيف حالك؟', right: 'كيف حالك?', expectedDifference: true },
       { name: 'Chinese — character change', left: '你好世界', right: '你好世間', expectedDifference: true },
+      { name: 'Chinese — full-width punctuation', left: '你好。', right: '你好.', expectedDifference: true },
       { name: 'Japanese — kana/character change', left: 'こんにちは', right: 'こんばんは', expectedDifference: true },
+      { name: 'Japanese — punctuation change', left: 'これはテストです。', right: 'これはテストです､', expectedDifference: true },
+      { name: 'Korean — identical Hangul', left: '안녕하세요 세계', right: '안녕하세요 세계', expectedDifference: false },
+      { name: 'Korean — syllable change', left: '감사합니다', right: '감사합니가', expectedDifference: true },
       { name: 'Russian — Cyrillic letter change', left: 'привет', right: 'привёт', expectedDifference: true },
+      { name: 'Serbian — Cyrillic character change', left: 'Љубав', right: 'Њубав', expectedDifference: true },
+      { name: 'Greek — letter and accent change', left: 'Καλημέρα', right: 'Καλημερα', expectedDifference: true },
       { name: 'Hindi — punctuation change', left: 'नमस्ते', right: 'नमस्ते।', expectedDifference: true },
+      { name: 'Marathi — Devanagari character change', left: 'माझे नाव', right: 'माझे गाव', expectedDifference: true },
+      { name: 'Nepali — Devanagari character change', left: 'नमस्कार', right: 'नमस्तार', expectedDifference: true },
       { name: 'Bengali — character change', left: 'বাংলা ভাষা', right: 'বাংলা ভাসা', expectedDifference: true },
+      { name: 'Punjabi — Gurmukhi character change', left: 'ਸਤ ਸ੍ਰੀ ਅਕਾਲ', right: 'ਸਤ ਸ੍ਰੀ ਅਕਾਲ਼', expectedDifference: true },
+      { name: 'Gujarati — character change', left: 'નમસ્તે', right: 'નમસ્તો', expectedDifference: true },
+      { name: 'Tamil — character change', left: 'வணக்கம்', right: 'வணககம்', expectedDifference: true },
+      { name: 'Telugu — character change', left: 'నమస్కారం', right: 'నమస్కారము', expectedDifference: true },
+      { name: 'Kannada — character change', left: 'ನಮಸ್ಕಾರ', right: 'ನಮಸಕಾರ', expectedDifference: true },
+      { name: 'Malayalam — character change', left: 'നമസ്കാരം', right: 'നമസ്കരാം', expectedDifference: true },
+      { name: 'Sinhala — character change', left: 'ආයුබෝවන්', right: 'ආයුබෝවන්ග', expectedDifference: true },
       { name: 'Thai — character change', left: 'ภาษาไทย', right: 'ภาษาไท', expectedDifference: true },
+      { name: 'Khmer — character change', left: 'សួស្តី', right: 'សួស្ដី', expectedDifference: true },
+      { name: 'Burmese — character change', left: 'မင်္ဂလာပါ', right: 'မင်္ဂလာပ', expectedDifference: true },
+      { name: 'Lao — character change', left: 'ສະບາຍດີ', right: 'ສະບາຍດີ້', expectedDifference: true },
       { name: 'Hebrew — vowel marks', left: 'שָׁלוֹם', right: 'שלום', expectedDifference: true },
+      { name: 'Urdu — character change', left: 'آپ کیسے ہیں', right: 'آپ کہاں ہیں', expectedDifference: true },
+      { name: 'Vietnamese — tone mark change', left: 'tôi', right: 'toi', expectedDifference: true },
+      { name: 'Turkish — dotted and dotless I', left: 'İstanbul', right: 'Istanbul', expectedDifference: true },
+      { name: 'German — sharp S versus SS', left: 'Straße', right: 'Strasse', expectedDifference: true },
+      { name: 'French — accented character', left: 'élève', right: 'eleve', expectedDifference: true },
       { name: 'Unicode NFC/NFD — composed accent', left: 'café', right: 'cafe\u0301', expectedDifference: true },
-      { name: 'Whitespace — normal vs NBSP', left: 'hello world', right: 'hello\u00A0world', expectedDifference: true },
+      { name: 'Whitespace — normal versus NBSP', left: 'hello world', right: 'hello\u00A0world', expectedDifference: true },
+      { name: 'Whitespace — repeated spaces', left: 'hello  world', right: 'hello world', expectedDifference: true },
+      { name: 'Whitespace — tab versus spaces', left: 'A\tB', right: 'A  B', expectedDifference: true },
+      { name: 'Whitespace — leading space', left: ' hello', right: 'hello', expectedDifference: true },
+      { name: 'Whitespace — trailing space', left: 'hello ', right: 'hello', expectedDifference: true },
+      { name: 'Unicode — thin space versus normal space', left: '10 000', right: '10\u2009000', expectedDifference: true },
       { name: 'Invisible — zero-width space', left: 'abcdef', right: 'abc\u200Bdef', expectedDifference: true },
+      { name: 'Invisible — right-to-left mark', left: 'ABC123', right: 'ABC\u200F123', expectedDifference: true },
+      { name: 'Invisible — soft hyphen', left: 'cooperate', right: 'co\u00ADoperate', expectedDifference: true },
       { name: 'Emoji — joined family sequence', left: '👨‍👩‍👧‍👦', right: '👨‍👩‍👦', expectedDifference: true },
+      { name: 'Emoji — skin-tone modifier', left: '👍', right: '👍🏽', expectedDifference: true },
+      { name: 'Emoji — variation selector', left: '✈', right: '✈️', expectedDifference: true },
       { name: 'Mixed Arabic and Latin — identical', left: 'Order ABC - مرحبا 123', right: 'Order ABC - مرحبا 123', expectedDifference: false },
+      { name: 'Line endings — LF and CRLF equivalent', left: 'Alpha\nBeta', right: 'Alpha\r\nBeta', expectedDifference: false },
       { name: 'Literal return symbol — not a line break', left: 'A↵B', right: 'A↵B', expectedDifference: false },
+      { name: 'Private-use marker — literal character preserved', left: 'A\uE000B', right: 'A\uE000B', expectedDifference: false },
       { name: 'Hard return — line boundary change', left: 'Alpha\nBeta', right: 'Alpha Beta', expectedDifference: true },
       { name: 'Blank paragraph — extra return', left: 'Alpha\n\nBeta', right: 'Alpha\nBeta', expectedDifference: true },
+      { name: 'Word — visual DIV fragments stay one paragraph', left: '', right: '', expectedDifference: false, scenario: 'word-layout-wrappers' },
+      { name: 'Word — separate paragraphs remain separate', left: '', right: '', expectedDifference: true, scenario: 'word-paragraphs' },
+      { name: 'Excel — same multi-row, multi-column table', left: '', right: '', expectedDifference: false, scenario: 'excel-identical' },
+      { name: 'Excel — changed cell is detected', left: '', right: '', expectedDifference: true, scenario: 'excel-cell-change' },
+      { name: 'Survey translator — identical multiline content', left: 'Question one\nQuestion two\nمرحبا بالعالم', right: 'Question one\nQuestion two\nمرحبا بالعالم', expectedDifference: false, scenario: 'translator-multiline' },
     ];
 
     const results = cases.map((testCase) => {
       try {
-        const result = computeDiff(toHtml(testCase.left), toHtml(testCase.right));
+        let leftHtml = toHtml(testCase.left);
+        let rightHtml = toHtml(testCase.right);
+
+        if (testCase.scenario === 'word-layout-wrappers') {
+          leftHtml = sanitizeHtml(
+            '<div class="WordSection1"><div><span>FOUNISE SWEN </span></div><div><span>W SE MOUN</span></div></div>',
+            { mergeDivParagraphFragments: true }
+          );
+          rightHtml = sanitizeHtml('<p>FOUNISE SWEN W SE MOUN</p>');
+        } else if (testCase.scenario === 'word-paragraphs') {
+          leftHtml = sanitizeHtml('<div class="WordSection1"><p>Question one</p><p>Question two</p></div>', {
+            mergeDivParagraphFragments: true,
+          });
+          rightHtml = sanitizeHtml('<p>Question one Question two</p>');
+        } else if (testCase.scenario === 'excel-identical') {
+          const table = '<table><tr><td>Question 1</td><td>Yes</td></tr><tr><td>Question 2</td><td>No</td></tr></table>';
+          leftHtml = excelClipboardHtmlToEditorHtml(table) ?? '';
+          rightHtml = excelClipboardHtmlToEditorHtml(table) ?? '';
+        } else if (testCase.scenario === 'excel-cell-change') {
+          leftHtml = excelClipboardHtmlToEditorHtml('<table><tr><td>Question 1</td><td>Yes</td></tr><tr><td>Question 2</td><td>No</td></tr></table>') ?? '';
+          rightHtml = excelClipboardHtmlToEditorHtml('<table><tr><td>Question 1</td><td>Yes</td></tr><tr><td>Question 2</td><td>N0</td></tr></table>') ?? '';
+        }
+
+        const result = computeDiff(leftHtml, rightHtml);
         const hasDifference = [...result.left, ...result.right].some((line) => line.type !== 'unchanged');
         const passed = hasDifference === testCase.expectedDifference;
         return {
