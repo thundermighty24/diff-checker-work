@@ -3140,7 +3140,7 @@ const TextCompare = () => {
               className={`flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${palette.accentText}`}
             >
               <span className="flex min-w-0 items-center gap-3">
-                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${palette.stepOne}`}>
+                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${palette.secondaryButton}`}>
                   <FileText size={17} />
                 </span>
                 <span className="min-w-0">
