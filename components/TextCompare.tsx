@@ -2629,31 +2629,52 @@ const TextCompare = () => {
   }, [leftHtml, history, historyIndex]);
 
   const handleCopyText = useCallback(async (html: string) => {
-    const plainText = stripHtml(html);
+    // Use the same canonical parser as comparison and line numbering.
+    // contentEditable commonly stores manual Enter presses as DIV/P blocks,
+    // not BR tags, so stripHtml alone would collapse those lines.
+    const canonicalHtml = sanitizeHtml(html);
+    const plainText = htmlToLines(canonicalHtml)
+      .map((line) => line.text)
+      .join('\n');
+
     try {
-      await navigator.clipboard.writeText(plainText);
+      // Copy both representations: rich destinations keep formatting and
+      // plain-text destinations receive the correct line boundaries.
+      if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+        const clipboardItem = new ClipboardItem({
+          'text/plain': new Blob([plainText], { type: 'text/plain' }),
+          'text/html': new Blob([canonicalHtml], { type: 'text/html' }),
+        });
+        await navigator.clipboard.write([clipboardItem]);
+      } else {
+        await navigator.clipboard.writeText(plainText);
+      }
     } catch {
-      const textArea = document.createElement('textarea');
-      textArea.value = plainText;
-      textArea.style.position = 'fixed';
-      textArea.style.opacity = '0';
-      document.body.appendChild(textArea);
-      textArea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textArea);
+      try {
+        await navigator.clipboard.writeText(plainText);
+      } catch {
+        const textArea = document.createElement('textarea');
+        textArea.value = plainText;
+        textArea.setAttribute('readonly', '');
+        textArea.style.position = 'fixed';
+        textArea.style.opacity = '0';
+        document.body.appendChild(textArea);
+        textArea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textArea);
+      }
     }
   }, []);
 
   const getTextMetrics = (html: string) => {
-    const plain = html
-      .replace(/<br\s*\/?\s*>/gi, '\n')
-      .replace(/<[^>]*>/g, '')
-      .replace(/&nbsp;/gi, ' ')
-      .replace(/&amp;/gi, '&')
-      .replace(/&lt;/gi, '<')
-      .replace(/&gt;/gi, '>');
+    const logicalLines = htmlToLines(html);
+    const plain = logicalLines.map((line) => line.text).join('\n');
     const graphemes = splitIntoGraphemes(plain).length;
-    return { graphemes, codePoints: Array.from(plain).length, lines: plain.split(/\\r\\n|\\r|\\n/).length };
+    return {
+      graphemes,
+      codePoints: Array.from(plain).length,
+      lines: logicalLines.length,
+    };
   };
 
   const buttonBase =
