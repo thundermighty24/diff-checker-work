@@ -1,6 +1,6 @@
 import { Button, Label } from 'react-aria-components';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, Check, Copy, Eraser, Eye, EyeOff, FileText, ListChecks, Palette, PencilLine, Plus, RotateCcw, RotateCw, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, Check, Copy, Eraser, Eye, EyeOff, FileText, ListChecks, Palette, PencilLine, Plus, RotateCcw, RotateCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 
 type ChangeType =
   | 'text_change'
