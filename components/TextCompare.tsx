@@ -2511,6 +2511,8 @@ const TextCompare = () => {
   const [formLabel, setFormLabel] = useState('');
   const [languageLabel, setLanguageLabel] = useState('');
   const [showSurveyDetails, setShowSurveyDetails] = useState(false);
+  const [showSourceEditors, setShowSourceEditors] = useState(true);
+  const [comparisonIsStale, setComparisonIsStale] = useState(false);
   const [reviewItems, setReviewItems] = useState<SavedComparison[]>([]);
   const [showReviewSet, setShowReviewSet] = useState(true);
   const [showInvisible, setShowInvisible] = useState(false);
@@ -2581,6 +2583,8 @@ const TextCompare = () => {
     const result = computeDiff(leftHtml, rightHtml);
     setDiffResult(result);
     setIsEditing(false);
+    setComparisonIsStale(false);
+    setShowSourceEditors(true);
 
     const identical =
       result.left.every((line) => line.type === 'unchanged') &&
@@ -2729,6 +2733,8 @@ const TextCompare = () => {
     setDiffResult(null);
     setIsEditing(true);
     setIsIdentical(false);
+    setComparisonIsStale(false);
+    setShowSourceEditors(true);
     setFormLabel('');
     setHistory([{ left: '', right: '' }]);
     setHistoryIndex(0);
@@ -2743,6 +2749,8 @@ const TextCompare = () => {
     setDiffResult(item.result);
     setIsEditing(false);
     setIsIdentical(item.identical);
+    setComparisonIsStale(false);
+    setShowSourceEditors(true);
     setShowInvisible(false);
     setHistory([{ left: item.leftHtml, right: item.rightHtml }]);
     setHistoryIndex(0);
@@ -2775,14 +2783,14 @@ const TextCompare = () => {
     setDiffResult(null);
     setIsEditing(true);
     setIsIdentical(false);
+    setComparisonIsStale(false);
+    setShowSourceEditors(true);
     setHistory([]);
     setHistoryIndex(-1);
   }, []);
 
   const handleEditTexts = useCallback(() => {
-    setIsEditing(true);
-    setDiffResult(null);
-    setIsIdentical(false);
+    setShowSourceEditors((current) => !current);
   }, []);
 
   const handleSwitchTexts = useCallback(() => {
@@ -2796,13 +2804,15 @@ const TextCompare = () => {
 
   const handleLeftHtmlChange = useCallback((newHtml: string) => {
     setLeftHtml(newHtml);
+    if (diffResult) setComparisonIsStale(true);
     saveHistory(newHtml, rightHtml);
-  }, [rightHtml, history, historyIndex]);
+  }, [rightHtml, history, historyIndex, diffResult]);
 
   const handleRightHtmlChange = useCallback((newHtml: string) => {
     setRightHtml(newHtml);
+    if (diffResult) setComparisonIsStale(true);
     saveHistory(leftHtml, newHtml);
-  }, [leftHtml, history, historyIndex]);
+  }, [leftHtml, history, historyIndex, diffResult]);
 
   const handleCopyText = useCallback(async (html: string) => {
     // Use the same canonical parser as comparison and line numbering.
@@ -3030,7 +3040,7 @@ const TextCompare = () => {
               {!isEditing && (
                 <Button onPress={handleEditTexts} className={btnSecondary}>
                   <PencilLine size={15} />
-                  Edit texts
+                  {showSourceEditors ? 'Hide source editors' : 'Show source editors'}
                 </Button>
               )}
               {!isEditing && diffResult && (
@@ -3130,7 +3140,7 @@ const TextCompare = () => {
           </section>
         )}
 
-        {isEditing && (
+        {(isEditing || Boolean(diffResult)) && (
           <section className={`overflow-hidden rounded-2xl border ${cardSurface}`}>
             <button
               type="button"
@@ -3182,108 +3192,124 @@ const TextCompare = () => {
           </section>
         )}
 
-        {isEditing ? (
-          <section className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <span className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-black ${isDark ? 'bg-blue-400/10 text-blue-300' : 'bg-blue-50 text-blue-700'}`}>01</span>
-                  <div>
-                    <Label className={`block text-sm font-bold ${labelText}`}>Original text</Label>
-                    <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getTextMetrics(leftHtml).graphemes.toLocaleString()} graphemes · {getTextMetrics(leftHtml).codePoints.toLocaleString()} code points · {getTextMetrics(leftHtml).lines.toLocaleString()} lines</p>
-                  </div>
-                </div>
-                <Button onPress={() => void handleCopyText(leftHtml)} className={btnSecondary} isDisabled={!leftHtml}>
-                  <Copy size={14} /> Copy
-                </Button>
-              </div>
-              <RichTextEditor
-                html={leftHtml}
-                onHtmlChange={handleLeftHtmlChange}
-                placeholder="Paste or type the original text here..."
-                palette={palette}
-              />
-              <p className={`mt-3 text-[11px] ${mutedText}`}>Paste from Word or your source document. Supported text formatting is preserved.</p>
-            </div>
-
-            <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <span className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-black ${isDark ? 'bg-emerald-400/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>02</span>
-                  <div>
-                    <Label className={`block text-sm font-bold ${labelText}`}>Changed text</Label>
-                    <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getTextMetrics(rightHtml).graphemes.toLocaleString()} graphemes · {getTextMetrics(rightHtml).codePoints.toLocaleString()} code points · {getTextMetrics(rightHtml).lines.toLocaleString()} lines</p>
-                  </div>
-                </div>
-                <Button onPress={() => void handleCopyText(rightHtml)} className={btnSecondary} isDisabled={!rightHtml}>
-                  <Copy size={14} /> Copy
-                </Button>
-              </div>
-              <RichTextEditor
-                html={rightHtml}
-                onHtmlChange={handleRightHtmlChange}
-                placeholder="Paste or type the changed text here..."
-                palette={palette}
-              />
-              <p className={`mt-3 text-[11px] ${mutedText}`}>Your revised version goes here. Compare to highlight letter and formatting changes.</p>
-            </div>
-          </section>
-        ) : diffResult ? (
+        {!isEditing && diffResult && (
           <section className="flex flex-col gap-4">
-            <div className={`flex flex-col gap-3 rounded-2xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between ${cardSurface}`}>
-              <div>
-                <p className={`text-sm font-bold ${labelText}`}>Exact Unicode character review</p>
-                <p className={`mt-1 text-xs ${mutedText}`}>Strict matching for accents, symbols, punctuation, tabs, spaces, NBSPs, zero-width marks and direction controls.</p>
+                      <div className={`flex flex-col gap-3 rounded-2xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between ${cardSurface}`}>
+                        <div>
+                          <p className={`text-sm font-bold ${labelText}`}>Exact Unicode character review</p>
+                          <p className={`mt-1 text-xs ${mutedText}`}>Strict matching for accents, symbols, punctuation, tabs, spaces, NBSPs, zero-width marks and direction controls.</p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-sm font-semibold ${palette.secondaryButton}`}>
+                            <input
+                              type="checkbox"
+                              checked={showOnlyMistakes}
+                              onChange={(event) => setShowOnlyMistakes(event.target.checked)}
+                              className="h-4 w-4 accent-emerald-500"
+                            />
+                            Show only mistakes
+                          </label>
+                          <Button onPress={() => setShowInvisible((value) => !value)} className={btnSecondary}>
+                            {showInvisible ? <EyeOff size={15} /> : <Eye size={15} />}
+                            {showInvisible ? 'Hide invisible markers' : 'Show invisible markers'}
+                          </Button>
+                        </div>
+                      </div>
+                      {showOnlyMistakes && (
+                        <p className={`text-xs ${mutedText}`}>Only rows containing differences are shown in both panels. Unchanged rows remain included in the comparison summary.</p>
+                      )}
+                      {renderStats()}
+                      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                        <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
+                          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3">
+                              <span className={`h-2.5 w-2.5 rounded-full ${isDark ? 'bg-rose-400' : 'bg-rose-500'}`} />
+                              <Label className={`text-sm font-bold ${labelText}`}>Original text</Label>
+                            </div>
+                            <Button onPress={() => void handleCopyText(leftHtml)} className={btnSecondary}>
+                              <Copy size={14} /> Copy text
+                            </Button>
+                          </div>
+                          {renderDiffPanel(getDisplayedDiffRows().left, 'left')}
+                        </div>
+                        <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
+                          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3">
+                              <span className={`h-2.5 w-2.5 rounded-full ${isDark ? 'bg-emerald-400' : 'bg-emerald-500'}`} />
+                              <Label className={`text-sm font-bold ${labelText}`}>Changed text</Label>
+                            </div>
+                            <Button onPress={() => void handleCopyText(rightHtml)} className={btnSecondary}>
+                              <Copy size={14} /> Copy text
+                            </Button>
+                          </div>
+                          {renderDiffPanel(getDisplayedDiffRows().right, 'right')}
+                        </div>
+                      </div>
+                      {renderChangeLegend()}
+                    </section>
+        )}
+
+        {(isEditing || (Boolean(diffResult) && showSourceEditors)) && (
+          <div className="flex flex-col gap-3" id="source-editors">
+            {!isEditing && diffResult && (
+              <div className={`flex flex-col gap-1 rounded-xl border px-4 py-3 ${comparisonIsStale ? 'border-amber-500/50 bg-amber-500/10' : cardSurface}`}>
+                <p className={`text-sm font-bold ${comparisonIsStale ? 'text-amber-500' : labelText}`}>
+                  {comparisonIsStale ? 'Source text changed — results need refreshing' : 'Edit source texts'}
+                </p>
+                <p className={`text-xs ${mutedText}`}>
+                  {comparisonIsStale
+                    ? 'The comparison above reflects the previous text. Click Compare texts to refresh the highlighted differences.'
+                    : 'Adjust either side below while keeping the comparison result visible above. Compare again after making changes.'}
+                </p>
               </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-sm font-semibold ${palette.secondaryButton}`}>
-                  <input
-                    type="checkbox"
-                    checked={showOnlyMistakes}
-                    onChange={(event) => setShowOnlyMistakes(event.target.checked)}
-                    className="h-4 w-4 accent-emerald-500"
-                  />
-                  Show only mistakes
-                </label>
-                <Button onPress={() => setShowInvisible((value) => !value)} className={btnSecondary}>
-                  {showInvisible ? <EyeOff size={15} /> : <Eye size={15} />}
-                  {showInvisible ? 'Hide invisible markers' : 'Show invisible markers'}
-                </Button>
-              </div>
-            </div>
-            {showOnlyMistakes && (
-              <p className={`text-xs ${mutedText}`}>Only rows containing differences are shown in both panels. Unchanged rows remain included in the comparison summary.</p>
             )}
-            {renderStats()}
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-              <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <span className={`h-2.5 w-2.5 rounded-full ${isDark ? 'bg-rose-400' : 'bg-rose-500'}`} />
-                    <Label className={`text-sm font-bold ${labelText}`}>Original text</Label>
-                  </div>
-                  <Button onPress={() => void handleCopyText(leftHtml)} className={btnSecondary}>
-                    <Copy size={14} /> Copy text
-                  </Button>
-                </div>
-                {renderDiffPanel(getDisplayedDiffRows().left, 'left')}
-              </div>
-              <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <span className={`h-2.5 w-2.5 rounded-full ${isDark ? 'bg-emerald-400' : 'bg-emerald-500'}`} />
-                    <Label className={`text-sm font-bold ${labelText}`}>Changed text</Label>
-                  </div>
-                  <Button onPress={() => void handleCopyText(rightHtml)} className={btnSecondary}>
-                    <Copy size={14} /> Copy text
-                  </Button>
-                </div>
-                {renderDiffPanel(getDisplayedDiffRows().right, 'right')}
-              </div>
-            </div>
-            {renderChangeLegend()}
-          </section>
-        ) : null}
+            <section className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                        <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
+                          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3">
+                              <span className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-black ${isDark ? 'bg-blue-400/10 text-blue-300' : 'bg-blue-50 text-blue-700'}`}>01</span>
+                              <div>
+                                <Label className={`block text-sm font-bold ${labelText}`}>Original text</Label>
+                                <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getTextMetrics(leftHtml).graphemes.toLocaleString()} graphemes · {getTextMetrics(leftHtml).codePoints.toLocaleString()} code points · {getTextMetrics(leftHtml).lines.toLocaleString()} lines</p>
+                              </div>
+                            </div>
+                            <Button onPress={() => void handleCopyText(leftHtml)} className={btnSecondary} isDisabled={!leftHtml}>
+                              <Copy size={14} /> Copy
+                            </Button>
+                          </div>
+                          <RichTextEditor
+                            html={leftHtml}
+                            onHtmlChange={handleLeftHtmlChange}
+                            placeholder="Paste or type the original text here..."
+                            palette={palette}
+                          />
+                          <p className={`mt-3 text-[11px] ${mutedText}`}>Paste from Word or your source document. Supported text formatting is preserved.</p>
+                        </div>
+            
+                        <div className={`min-w-0 rounded-2xl border p-3 sm:p-4 ${cardSurface}`}>
+                          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3">
+                              <span className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-black ${isDark ? 'bg-emerald-400/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>02</span>
+                              <div>
+                                <Label className={`block text-sm font-bold ${labelText}`}>Changed text</Label>
+                                <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getTextMetrics(rightHtml).graphemes.toLocaleString()} graphemes · {getTextMetrics(rightHtml).codePoints.toLocaleString()} code points · {getTextMetrics(rightHtml).lines.toLocaleString()} lines</p>
+                              </div>
+                            </div>
+                            <Button onPress={() => void handleCopyText(rightHtml)} className={btnSecondary} isDisabled={!rightHtml}>
+                              <Copy size={14} /> Copy
+                            </Button>
+                          </div>
+                          <RichTextEditor
+                            html={rightHtml}
+                            onHtmlChange={handleRightHtmlChange}
+                            placeholder="Paste or type the changed text here..."
+                            palette={palette}
+                          />
+                          <p className={`mt-3 text-[11px] ${mutedText}`}>Your revised version goes here. Compare to highlight letter and formatting changes.</p>
+                        </div>
+                      </section>
+          </div>
+        )}
 
         <footer className={`flex flex-col gap-2 border-t pt-4 text-[11px] sm:flex-row sm:items-center sm:justify-between ${palette.footer}`}>
           <span>Diff Checker 2.0 · Precision text and formatting review</span>
