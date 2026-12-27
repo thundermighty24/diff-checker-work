@@ -936,6 +936,47 @@ const htmlToLines = (html: string): HtmlLine[] => {
   }));
 };
 
+// Copy selections made inside Diff Checker using the same canonical text and
+// safe HTML representation as the app's Copy buttons. Native browser copying
+// from nested result rows can add wrapper whitespace when pasted elsewhere.
+const copyDiffCheckerSelection = (
+  event: React.ClipboardEvent<HTMLElement>,
+  root: HTMLElement | null
+): void => {
+  const selection = window.getSelection();
+  if (
+    !root ||
+    !selection ||
+    selection.isCollapsed ||
+    !selection.anchorNode ||
+    !selection.focusNode ||
+    !root.contains(selection.anchorNode) ||
+    !root.contains(selection.focusNode)
+  ) {
+    return;
+  }
+
+  const range = selection.getRangeAt(0);
+  const fragment = document.createElement('div');
+  fragment.appendChild(range.cloneContents());
+
+  const canonicalHtml = sanitizeHtml(fragment.innerHTML);
+  const plainText = htmlToLines(canonicalHtml)
+    .map((line) => line.text)
+    .join('\n');
+
+  try {
+    event.clipboardData.setData('text/plain', plainText);
+    event.clipboardData.setData(
+      'text/html',
+      '<div data-diff-checker-copy="true">' + canonicalHtml + '</div>'
+    );
+    event.preventDefault();
+  } catch {
+    // Allow the browser's native copy behavior if custom clipboard writing fails.
+  }
+};
+
 const graphemeSegmenter =
   typeof Intl !== 'undefined' && 'Segmenter' in Intl
     ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -2504,6 +2545,7 @@ const safeClipboardText = clipboardText;
         className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto whitespace-pre-wrap py-5 pl-16 pr-5 text-start text-sm leading-7 shadow-inner outline-none transition [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline [&_div]:m-0 [&_p]:m-0 [&_div]:min-h-7 [&_p]:min-h-7 ${palette.editorText}`}
         onInput={handleInput}
         onPaste={handlePaste}
+        onCopy={(event) => copyDiffCheckerSelection(event, editorRef.current)}
         onScroll={syncGutterScroll}
       />
       {isEmpty && (
@@ -2888,7 +2930,10 @@ const TextCompare = () => {
     : ' border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100');
 
   const renderDiffPanel = (lines: DiffLine[], side: 'left' | 'right') => (
-    <div className={`max-h-[62vh] min-h-[280px] overflow-auto rounded-2xl border text-sm shadow-inner ${palette.diffPanel}`}>
+    <div
+      className={`max-h-[62vh] min-h-[280px] overflow-auto rounded-2xl border text-sm shadow-inner ${palette.diffPanel}`}
+      onCopy={(event) => copyDiffCheckerSelection(event, event.currentTarget)}
+    >
       {lines.map((line, index) => (
         <div
           key={`${side}-${index}`}
