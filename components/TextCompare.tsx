@@ -690,6 +690,21 @@ html = html.replace(
 return html.trim();
 };
 
+// Only retain links that use browser-safe URL protocols. Invalid or executable
+// protocols are rendered as plain text instead of becoming clickable links.
+const getSafeHref = (href: string | null): string | null => {
+  const trimmedHref = href?.trim() ?? '';
+  if (!trimmedHref || /[\u0000-\u001F\u007F]/.test(trimmedHref)) return null;
+
+  try {
+    const parsedUrl = new URL(trimmedHref, document.baseURI);
+    if (!['http:', 'https:', 'mailto:', 'tel:'].includes(parsedUrl.protocol)) return null;
+    return parsedUrl.href;
+  } catch {
+    return null;
+  }
+};
+
 // Word paragraph handling keeps layout DIV fragments together while retaining explicit BR returns.
 const sanitizeHtml = (html: string, options: { mergeDivParagraphFragments?: boolean } = {}): string => {
   // Extract class-based CSS rules before stripping (Excel uses <style> blocks)
@@ -790,12 +805,13 @@ const sanitizeHtml = (html: string, options: { mergeDivParagraphFragments?: bool
 
     if (tag === 'br') return '\x01';
     if (tag === 'a') {
-      const href = el.getAttribute('href');
-      if (href) {
+      const safeHref = getSafeHref(el.getAttribute('href'));
+      if (safeHref) {
         // Wrap in <u> since Tailwind's preflight resets link underlines
         const inner = /<u[\s>]/i.test(childHtml) ? childHtml : `<u>${childHtml}</u>`;
-        return `<a href="${href.replace(/"/g, '&quot;')}">${inner}</a>`;
+        return `<a href="${safeHref.replace(/"/g, '&quot;')}">${inner}</a>`;
       }
+      // Keep the visible text, but never preserve unsafe or malformed links.
       return childHtml;
     }
     if (ALLOWED_TAGS.has(tag)) {
@@ -2713,7 +2729,7 @@ const TextCompare = () => {
   };
 
   const handleSaveToReviewSet = () => {
-    if (!diffResult) return;
+    if (!diffResult || comparisonIsStale) return;
     const savedIdentical =
       diffResult.left.every((line) => line.type === 'unchanged') &&
       diffResult.right.every((line) => line.type === 'unchanged');
@@ -3044,7 +3060,7 @@ const TextCompare = () => {
                 </Button>
               )}
               {!isEditing && diffResult && (
-                <Button onPress={handleSaveToReviewSet} className={btnSecondary}><Plus size={15} /> Save pair & next</Button>
+                <Button onPress={handleSaveToReviewSet} className={btnSecondary} isDisabled={comparisonIsStale}><Plus size={15} /> Save pair & next</Button>
               )}
             </div>
 
@@ -3099,7 +3115,7 @@ const TextCompare = () => {
           </section>
         )}
 
-        {!isEditing && isIdentical && (
+        {!isEditing && isIdentical && !comparisonIsStale && (
           <div className={`flex items-center gap-3 rounded-2xl border px-4 py-3 ${isDark ? 'border-emerald-800/70 bg-emerald-950/30 text-emerald-200' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/15"><Check size={17} /></span>
             <div>
