@@ -1,44 +1,20 @@
 import { Button, Label } from 'react-aria-components';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Head from 'next/head';
 import { ArrowLeftRight, Check, ChevronDown, Copy, Eraser, Eye, EyeOff, FileText, ListChecks, Palette, PencilLine, Plus, RotateCcw, RotateCw, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 
-type ChangeType =
-  | 'text_change'
-  | 'bold_change'
-  | 'italic_change'
-  | 'underline_change'
-  | 'strikethrough_change'
-  | 'spacing_change'
-  | 'line_break_change'
-  | 'other_formatting_change';
-
-interface WordSegment {
-  text: string;
-  html: string;
-  highlighted: boolean;
-  changeType?: ChangeType;
-}
-
-interface DiffLine {
-  type: 'added' | 'removed' | 'unchanged' | 'modified' | 'line_break_change';
-  text: string;
-  html: string;
-  lineNumber: number | null;
-  wordSegments?: WordSegment[];
-}
-
-interface DiffExplanation {
-  line: number;
-  description: string;
-  type: 'text_change' | 'formatting_change' | 'line_added' | 'line_removed';
-}
-
-interface DiffResult {
-  left: DiffLine[];
-  right: DiffLine[];
-  explanations: DiffExplanation[];
-}
+import {
+  computeDiff,
+  escapeHtmlText,
+  htmlToLines,
+  plainTextToHtml,
+  plainTextToLinkedHtml,
+  rtfToHtml,
+  sanitizeHtml,
+  splitIntoGraphemes,
+} from '../lib/diffEngine';
+import type { ChangeType, DiffLine, DiffResult, WordSegment } from '../lib/diffEngine';
+import { saveTextFile } from '../lib/saveFile';
 
 interface UnicodeSelfTestResult {
   name: string;
@@ -56,16 +32,6 @@ interface SavedComparison {
   result: DiffResult;
   identical: boolean;
   createdAt: string;
-}
-
-interface HtmlLine {
-  text: string;
-  html: string;
-}
-
-interface HtmlToken {
-  text: string;
-  html: string;
 }
 
 type AppTheme = 'midnight' | 'light' | 'ocean' | 'amethyst' | 'forest' | 'sunset' | 'rose';
@@ -282,660 +248,6 @@ const THEME_PALETTES: Record<AppTheme, ThemePalette> = {
   },
 };
 
-const ALLOWED_TAGS = new Set([
-  'b',
-  'strong',
-  'i',
-  'em',
-  'u',
-  's',
-  'strike',
-  'sub',
-  'sup',
-]);
-
-const SKIP_TAGS = new Set([
-  'style',
-  'script',
-  'head',
-  'meta',
-  'link',
-  'title',
-  'html',
-  'body',
-  'colgroup',
-  'col',
-  'o:p',
-]);
-
-const rtfToHtml = (rtf: string): string => {
-  interface FmtState {
-    bold: boolean;
-    italic: boolean;
-    underline: boolean;
-    strike: boolean;
-    uc: number;
-    fontId: number;
-    hyperlinkUrl: string | null;
-  }
-  const defaultFmt = (): FmtState => ({
-    bold: false,
-    italic: false,
-    underline: false,
-    strike: false,
-    uc: 1,
-    fontId: 0,
-    hyperlinkUrl: null,
-  });
-
-  const segments: { text: string; fmt: FmtState }[] = [];
-  let cur = '';
-  let fmt = defaultFmt();
-  const stack: FmtState[] = [];
-  let i = 0;
-  let skipGroup = false;
-  let skipDepth = 0;
-  let depth = 0;
-  let pendingHyperlinkUrl: string | null = null;
-
-  // Codepage-aware \' decoding
-  let ansicpg = 1252;
-  const cpLabels: Record<number, string> = {
-    874: 'windows-874', 932: 'shift-jis', 936: 'gbk', 949: 'euc-kr', 950: 'big5',
-    1250: 'windows-1250', 1251: 'windows-1251', 1252: 'windows-1252',
-    1253: 'windows-1253', 1254: 'windows-1254', 1255: 'windows-1255',
-    1256: 'windows-1256', 1257: 'windows-1257', 1258: 'windows-1258',
-    10000: 'macintosh',
-  };
-  const decoderCache: Record<number, TextDecoder | null> = {};
-  const getDecoder = (cp: number): TextDecoder | null => {
-    if (cp in decoderCache) return decoderCache[cp];
-    const label = cpLabels[cp];
-    let d: TextDecoder | null = null;
-    if (label) { try { d = new TextDecoder(label); } catch { /* unsupported */ } }
-    decoderCache[cp] = d;
-    return d;
-  };
-
-  // Map font charset numbers to codepages
-  const charsetToCp: Record<number, number> = {
-    0: 1252, 2: 42, 77: 10000, 128: 932, 129: 949, 130: 1361,
-    134: 936, 136: 950, 161: 1253, 162: 1254, 163: 1258,
-    177: 1255, 178: 1256, 186: 1257, 204: 1251, 222: 874, 238: 1250,
-  };
-  // Pre-scan font table: font ID → codepage
-  const fontCpMap: Record<number, number> = {};
-  const fontRe = /\{\\f(\d+)[^}]*\\fcharset(\d+)/g;
-  let fm;
-  while ((fm = fontRe.exec(rtf)) !== null) {
-    const fid = parseInt(fm[1]);
-    const cs = parseInt(fm[2]);
-    if (charsetToCp[cs] !== undefined) fontCpMap[fid] = charsetToCp[cs];
-  }
-
-  const getActiveDecoder = (): TextDecoder | null => {
-    const fontCp = fontCpMap[fmt.fontId];
-    return getDecoder(fontCp !== undefined ? fontCp : ansicpg);
-  };
-
-  const flush = () => {
-    if (cur) {
-      segments.push({ text: cur, fmt: { ...fmt } });
-      cur = '';
-    }
-  };
-
-  while (i < rtf.length) {
-    const ch = rtf[i];
-
-    if (ch === '{') {
-      depth++;
-      stack.push({ ...fmt });
-      const ahead = rtf.substring(i + 1, i + 20);
-      if (
-        !skipGroup &&
-        /^(?:\\\*\\fldinst|\\(?:fonttbl|colortbl|stylesheet|info|pict|header|footer)\b)/.test(ahead)
-      ) {
-        if (/^\\\*\\fldinst/.test(ahead)) {
-          const urlMatch = rtf.substring(i + 1, i + 500).match(/HYPERLINK\s+"([^"]+)"/i);
-          if (urlMatch) {
-            pendingHyperlinkUrl = urlMatch[1];
-          }
-        }
-        skipGroup = true;
-        skipDepth = depth;
-      } else if (!skipGroup && pendingHyperlinkUrl) {
-        fmt.hyperlinkUrl = pendingHyperlinkUrl;
-        pendingHyperlinkUrl = null;
-      }
-      i++;
-      continue;
-    }
-
-    if (ch === '}') {
-      if (skipGroup && depth === skipDepth) {
-        skipGroup = false;
-      }
-      flush();
-      if (stack.length > 0) {
-        fmt = stack.pop()!;
-      }
-      depth--;
-      i++;
-      continue;
-    }
-
-    if (skipGroup) {
-      i++;
-      continue;
-    }
-
-    if (ch === '\\') {
-      i++;
-      if (i >= rtf.length) break;
-
-      if (rtf[i] === '~') {
-        cur += '\u00A0';
-        i++;
-        continue;
-      }
-      if (rtf[i] === '\n' || rtf[i] === '\r') {
-        i++;
-        continue;
-      }
-      if (rtf[i] === '{' || rtf[i] === '}' || rtf[i] === '\\') {
-        cur += rtf[i];
-        i++;
-        continue;
-      }
-      if (rtf[i] === '*') {
-        // \* marks an ignorable destination — skip this entire group
-        if (!skipGroup) {
-          flush();
-          const starAhead = rtf.substring(i + 1, i + 500);
-          const hlMatch = starAhead.match(/\\fldinst\s*\{?\s*HYPERLINK\s+"([^"]+)"/i)
-            || starAhead.match(/HYPERLINK\s+"([^"]+)"/i);
-          if (hlMatch) {
-            pendingHyperlinkUrl = hlMatch[1];
-          }
-          skipGroup = true;
-          skipDepth = depth;
-        }
-        i++;
-        continue;
-      }
-      if (rtf[i] === "'") {
-        const hex = rtf.substring(i + 1, i + 3);
-        const firstByte = parseInt(hex, 16);
-        if (!isNaN(firstByte)) {
-          const bytes = [firstByte];
-          let nextI = i + 3;
-          // Accumulate consecutive \'xx for multi-byte codepages (Big5, Shift-JIS, GBK)
-          if (firstByte >= 0x80) {
-            while (nextI < rtf.length) {
-              // Skip RTF line-wrapping
-              while (nextI < rtf.length && (rtf[nextI] === '\r' || rtf[nextI] === '\n')) nextI++;
-              if (nextI < rtf.length && rtf[nextI] === '\\' && nextI + 1 < rtf.length && rtf[nextI + 1] === "'") {
-                const nh = rtf.substring(nextI + 2, nextI + 4);
-                const nb = parseInt(nh, 16);
-                if (isNaN(nb)) break;
-                bytes.push(nb);
-                nextI += 4;
-              } else {
-                break;
-              }
-            }
-          }
-          const decoder = getActiveDecoder();
-          if (decoder) {
-            cur += decoder.decode(new Uint8Array(bytes));
-          } else {
-            // Fallback: Windows-1252 manual mapping for 0x80-0x9F
-            const W: Record<number, number> = {
-              0x80: 0x20AC, 0x82: 0x201A, 0x84: 0x201E, 0x85: 0x2026,
-              0x91: 0x2018, 0x92: 0x2019, 0x93: 0x201C, 0x94: 0x201D,
-              0x96: 0x2013, 0x97: 0x2014,
-            };
-            for (const b of bytes) {
-              cur += String.fromCharCode(W[b] ?? b);
-            }
-          }
-          i = nextI;
-        } else {
-          i += 3;
-        }
-        continue;
-      }
-
-      let word = '';
-      while (i < rtf.length && /[a-zA-Z]/.test(rtf[i])) {
-        word += rtf[i];
-        i++;
-      }
-
-      let param = '';
-      if (i < rtf.length && (rtf[i] === '-' || /[0-9]/.test(rtf[i]))) {
-        if (rtf[i] === '-') {
-          param += '-';
-          i++;
-        }
-        while (i < rtf.length && /[0-9]/.test(rtf[i])) {
-          param += rtf[i];
-          i++;
-        }
-      }
-
-      if (i < rtf.length && rtf[i] === ' ') {
-        i++;
-      }
-
-      const pNum = param ? parseInt(param) : null;
-      if (word === 'u' && pNum !== null) {
-        let code = pNum;
-        if (code < 0) code = 65536 + code;
-        cur += String.fromCodePoint(code);
-        // Skip fmt.uc ANSI fallback character(s) after \uN
-        for (let skip = 0; skip < fmt.uc && i < rtf.length; skip++) {
-          // Skip RTF line-wrapping \r\n — not fallback bytes
-          while (i < rtf.length && (rtf[i] === '\r' || rtf[i] === '\n')) i++;
-          if (i >= rtf.length) break;
-          if (rtf[i] === '{' || rtf[i] === '}') {
-            break;
-          }
-          let byteVal = 0;
-          if (rtf[i] === '\\' && i + 1 < rtf.length && rtf[i + 1] === "'") {
-            byteVal = parseInt(rtf.substring(i + 2, i + 4), 16) || 0;
-            i += 4; // skip \'xx
-          } else {
-            byteVal = rtf.charCodeAt(i);
-            i++; // skip raw byte
-          }
-          // CJK lead byte (Big5/Shift-JIS/GBK): also consume the trail byte
-          if (byteVal >= 0x80 && i < rtf.length) {
-            if (rtf[i] === '\\' && i + 1 < rtf.length && rtf[i + 1] === "'") {
-              i += 4; // trail byte as \'xx
-            } else if (rtf[i] !== '\\' && rtf[i] !== '{' && rtf[i] !== '}') {
-              i++; // trail byte as raw char
-            }
-            skip++; // count trail byte toward uc total
-          }
-        }
-        continue;
-      }
-
-      flush();
-      switch (word) {
-        case 'b':
-          fmt.bold = pNum !== 0;
-          break;
-        case 'i':
-          fmt.italic = pNum !== 0;
-          break;
-        case 'ul':
-          fmt.underline = pNum !== 0;
-          break;
-        case 'ulnone':
-          fmt.underline = false;
-          break;
-        case 'strike':
-          fmt.strike = pNum !== 0;
-          break;
-        case 'par':
-        case 'line':
-          cur += '\n';
-          break;
-        case 'ldblquote':
-          cur += '\u201C';
-          break;
-        case 'rdblquote':
-          cur += '\u201D';
-          break;
-        case 'lquote':
-          cur += '\u2018';
-          break;
-        case 'rquote':
-          cur += '\u2019';
-          break;
-        case 'emdash':
-          cur += '\u2014';
-          break;
-        case 'endash':
-          cur += '\u2013';
-          break;
-        case 'bullet':
-          cur += '\u2022';
-          break;
-        case 'tab':
-          cur += '\t';
-          break;
-        case 'uc':
-          if (pNum !== null) fmt.uc = pNum;
-          break;
-        case 'ansicpg':
-          if (pNum !== null) ansicpg = pNum;
-          break;
-        case 'f':
-          if (pNum !== null) fmt.fontId = pNum;
-          break;
-        case 'deff':
-          if (pNum !== null) fmt.fontId = pNum;
-          break;
-      }
-      continue;
-    }
-
-    if (ch === '\n' || ch === '\r') {
-      i++;
-      continue;
-    }
-
-    cur += String.fromCodePoint(ch.codePointAt(0)!);
-    i++;
-  }
-
-  flush();
-
-  const merged: typeof segments = [];
-  for (const seg of segments) {
-    const last = merged[merged.length - 1];
-    if (
-      last &&
-      last.fmt.bold === seg.fmt.bold &&
-      last.fmt.italic === seg.fmt.italic &&
-      last.fmt.underline === seg.fmt.underline &&
-      last.fmt.strike === seg.fmt.strike &&
-      last.fmt.hyperlinkUrl === seg.fmt.hyperlinkUrl
-    ) {
-      last.text += seg.text;
-    } else {
-      merged.push({ text: seg.text, fmt: { ...seg.fmt } });
-    }
-  }
-
-  let html = '';
-  for (const seg of merged) {
-    if (!seg.text) continue;
-    // Split by newline so <br> is never inside formatting tags.
-    // Each part gets its own <b>/<i>/<u>/<s> wrapper.
-    const parts = seg.text.split('\n');
-    const wrappedParts = parts.map((part) => {
-      let t = part
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-      if (t || parts.length === 1) {
-        if (seg.fmt.bold) t = `<b>${t}</b>`;
-        if (seg.fmt.italic) t = `<i>${t}</i>`;
-        if (seg.fmt.underline) t = `<u>${t}</u>`;
-        if (seg.fmt.strike) t = `<s>${t}</s>`;
-        if (seg.fmt.hyperlinkUrl) t = `<a href="${seg.fmt.hyperlinkUrl.replace(/"/g, '&quot;')}">${t}</a>`;
-      }
-      return t;
-    });
-    html += wrappedParts.join('<br>');
-  }
-
-  html = html.replace(
- /\*\s*HYPERLINK\s*"[^"]*"/gi,
- ''
-);
-html = html.replace(
- /HYPERLINK\s*"[^"]*"/gi,
- ''
-);
-html = html.replace(
- /(https?:\/\/[^\s]+)\s+\1/gi,
- '$1'
-);
-return html.trim();
-};
-
-// Only retain links that use browser-safe URL protocols. Invalid or executable
-// protocols are rendered as plain text instead of becoming clickable links.
-const getSafeHref = (href: string | null): string | null => {
-  const trimmedHref = href?.trim() ?? '';
-  if (!trimmedHref || /[\u0000-\u001F\u007F]/.test(trimmedHref)) return null;
-
-  try {
-    const parsedUrl = new URL(trimmedHref, document.baseURI);
-    if (!['http:', 'https:', 'mailto:', 'tel:'].includes(parsedUrl.protocol)) return null;
-    return parsedUrl.href;
-  } catch {
-    return null;
-  }
-};
-
-// Word paragraph handling keeps layout DIV fragments together while retaining explicit BR returns.
-const sanitizeHtml = (html: string, options: { mergeDivParagraphFragments?: boolean } = {}): string => {
-  // Extract class-based CSS rules before stripping (Excel uses <style> blocks)
-  const classStyles: Record<string, Record<string, string>> = {};
-  const styleBlockRe = /<style[^>]*>([\s\S]*?)<\/style>/gi;
-  let sbMatch: RegExpExecArray | null;
-  while ((sbMatch = styleBlockRe.exec(html)) !== null) {
-    const css = sbMatch[1].replace(/<!--/g, '').replace(/-->/g, '');
-    const ruleRe = /\.([a-zA-Z_][\w]*)\s*\{([^}]*)\}/g;
-    let rMatch: RegExpExecArray | null;
-    while ((rMatch = ruleRe.exec(css)) !== null) {
-      const cls = rMatch[1];
-      const props: Record<string, string> = {};
-      rMatch[2].split(';').forEach((decl) => {
-        const idx = decl.indexOf(':');
-        if (idx > 0) {
-          const prop = decl.substring(0, idx).trim();
-          const val = decl.substring(idx + 1).trim();
-          if (prop && val) props[prop] = val;
-        }
-      });
-      classStyles[cls] = { ...classStyles[cls], ...props };
-    }
-  }
-
-  // Convert Word HYPERLINK field codes (inside conditional comments) to <a> tags
-  // before comments are stripped. Word encodes hyperlinks as:
-  //   <!--[if supportFields]>...HYPERLINK "url"...field-separator...<![endif]-->
-  //   <span style="underline">display text</span>
-  //   <!--[if supportFields]>...field-end...<![endif]-->
-  const withHyperlinks = html.replace(
-    /<!--\[if\s+supportFields\]>([\s\S]*?)<!\[endif\]-->([\s\S]*?)<!--\[if\s+supportFields\]>([\s\S]*?)<!\[endif\]-->/gi,
-    (_match, fieldBegin: string, content: string, fieldEnd: string) => {
-      const urlMatch = fieldBegin.match(/HYPERLINK\s+"([^"]+)"/i);
-      if (urlMatch && /field-end/i.test(fieldEnd)) {
-        return `<a href="${urlMatch[1]}">${content}</a>`;
-      }
-      return content;
-    }
-  );
-
-  const stripped = withHyperlinks
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<head[^>]*>[\s\S]*?<\/head>/gi, '');
-
-  const tmp = document.createElement('div');
-  tmp.innerHTML = stripped;
-
-  // Apply extracted class styles as inline styles so cleanNode can detect them
-  if (Object.keys(classStyles).length > 0) {
-    tmp.querySelectorAll('*').forEach((el) => {
-      const htmlEl = el as HTMLElement;
-      htmlEl.classList.forEach((cls) => {
-        const rules = classStyles[cls];
-        if (rules) {
-          Object.entries(rules).forEach(([prop, val]) => {
-            htmlEl.style.setProperty(prop, val);
-          });
-        }
-      });
-    });
-  }
-
-  const BLOCK_SPLIT_MARKER = '\x02';
-
-  const cleanNode = (node: Node): string => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const rawText = node.textContent ?? '';
-      const parent = node.parentElement;
-      const hasBlockChildren = parent
-        ? Array.from(parent.children).some((child) => ['DIV', 'P'].includes(child.tagName))
-        : false;
-      // Ignore indentation-only text nodes between nested block elements.
-      if (hasBlockChildren && /^[\t\r\n ]+$/.test(rawText)) return '';
-      return rawText
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/\r\n?|\n/g, ' ');
-    }
-    if (node.nodeType === Node.COMMENT_NODE) {
-      return '';
-    }
-    if (node.nodeType !== Node.ELEMENT_NODE) {
-      return '';
-    }
-    const el = node as HTMLElement;
-    const tag = el.tagName.toLowerCase();
-
-    if (SKIP_TAGS.has(tag)) return '';
-
-    let childHtml = '';
-    for (let c = 0; c < el.childNodes.length; c++) {
-      childHtml += cleanNode(el.childNodes[c]);
-    }
-
-    if (tag === 'br') return '\x01';
-    if (tag === 'a') {
-      const safeHref = getSafeHref(el.getAttribute('href'));
-      if (safeHref) {
-        // Wrap in <u> since Tailwind's preflight resets link underlines
-        const inner = /<u[\s>]/i.test(childHtml) ? childHtml : `<u>${childHtml}</u>`;
-        return `<a href="${safeHref.replace(/"/g, '&quot;')}">${inner}</a>`;
-      }
-      // Keep the visible text, but never preserve unsafe or malformed links.
-      return childHtml;
-    }
-    if (ALLOWED_TAGS.has(tag)) {
-      // Strip formatting tags that wrap only punctuation/symbols — common
-      // VDI/Word artifact where formatting leaks to adjacent punctuation
-      const innerText = childHtml.replace(/<[^>]+>/g, '');
-      if (innerText.length > 0 && /^[\s\p{P}\p{S}]*$/u.test(innerText)) {
-        return childHtml;
-      }
-      return `<${tag}>${childHtml}</${tag}>`;
-    }
-    if (tag === 'p' || tag === 'div') {
-      const hasNestedBlockChildren = Array.from(el.children).some((child) =>
-        ['DIV', 'P'].includes(child.tagName)
-      );
-      if (tag === 'div' && options.mergeDivParagraphFragments) return childHtml;
-      // Outer wrappers must not add a duplicate boundary around child paragraphs.
-      if (hasNestedBlockChildren) return childHtml;
-
-      // contentEditable often appends one trailing BR in every block as a caret
-      // sentinel. The block boundary is represented separately below.
-      const blockContent = childHtml.endsWith('\x01')
-        ? childHtml.slice(0, -1)
-        : childHtml;
-      return BLOCK_SPLIT_MARKER + blockContent;
-    }
-
-    // Convert inline styles (from Sticky Notes, Excel, etc.) to HTML tags
-    const style = el.style;
-    let wrapped = childHtml;
-    const isBold = style.fontWeight === 'bold' || parseInt(style.fontWeight) >= 700;
-    const isItalic = style.fontStyle === 'italic';
-    const isUnderline = !!(style.textDecoration?.includes('underline') || style.textDecorationLine?.includes('underline'));
-    const isStrike = !!(style.textDecoration?.includes('line-through') || style.textDecorationLine?.includes('line-through'));
-
-    if (isBold || isItalic || isUnderline || isStrike) {
-      const hasOverridingChildren = Array.from(el.children).some((child) => {
-        const cs = (child as HTMLElement).style;
-        if (!cs) return false;
-        if (isBold && cs.fontWeight !== '') return true;
-        if (isItalic && cs.fontStyle !== '') return true;
-        if ((isUnderline || isStrike) && (cs.textDecoration !== '' || cs.textDecorationLine !== '')) return true;
-        return false;
-      });
-
-      if (hasOverridingChildren) {
-        let smartHtml = '';
-        for (let c = 0; c < el.childNodes.length; c++) {
-          const child = el.childNodes[c];
-          if (child.nodeType === Node.TEXT_NODE) {
-            let t = (child.textContent ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?|\n/g, ' ');
-            if (t.trim()) {
-              if (isBold) t = `<b>${t}</b>`;
-              if (isItalic) t = `<i>${t}</i>`;
-              if (isUnderline) t = `<u>${t}</u>`;
-              if (isStrike) t = `<s>${t}</s>`;
-            }
-            smartHtml += t;
-          } else {
-            smartHtml += cleanNode(child);
-          }
-        }
-        wrapped = smartHtml;
-      } else {
-        if (isBold) wrapped = `<b>${wrapped}</b>`;
-        if (isItalic) wrapped = `<i>${wrapped}</i>`;
-        if (isUnderline) wrapped = `<u>${wrapped}</u>`;
-        if (isStrike) wrapped = `<s>${wrapped}</s>`;
-      }
-    }
-    return wrapped;
-  };
-
-  let result = '';
-  for (let c = 0; c < tmp.childNodes.length; c++) {
-    result += cleanNode(tmp.childNodes[c]);
-  }
-  // Preserve exact tabs, repeated spaces, NBSPs and edge whitespace for strict QA.
-  result = result.replace(/\r\n?/g, '\n');
-
-  // Ignore only the synthetic boundary before the first block. Keep explicit
-  // leading/trailing BRs and empty paragraphs as real line-break differences.
-  if (result.startsWith(BLOCK_SPLIT_MARKER)) {
-    result = result.slice(BLOCK_SPLIT_MARKER.length);
-  }
-  result = result.split(BLOCK_SPLIT_MARKER).join('\x01');
-  result = result.split('\x01').join('<br>');
-  return result;
-};
-
-const stripHtml = (html: string): string => {
-  const tmp = document.createElement('div');
-  tmp.innerHTML = html;
-  tmp.querySelectorAll('br').forEach((lineBreak) => lineBreak.replaceWith('\n'));
-  return tmp.textContent ?? '';
-};
-
-const htmlToLines = (html: string): HtmlLine[] => {
-  // Next.js pre-renders client components on the server as well. During that
-  // pass there is no document/DOMParser, so use a small markup-only fallback.
-  // In the browser, keep using the full sanitizer and DOM parser so Word,
-  // Excel and survey-tool clipboard structures are handled consistently.
-  if (typeof document === 'undefined') {
-    const serverText = html
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/(?:div|p)\s*>/gi, '\n')
-      .replace(/<[^>]*>/g, '')
-      .replace(/&nbsp;/gi, '\u00A0')
-      .replace(/&amp;/gi, '&')
-      .replace(/&lt;/gi, '<')
-      .replace(/&gt;/gi, '>');
-    return serverText.split(/\r\n|\r|\n/).map((text) => ({
-      html: escapeHtmlText(text),
-      text,
-    }));
-  }
-
-  const canonicalHtml = sanitizeHtml(html);
-  return canonicalHtml.split(/<br\s*\/?>/gi).map((part) => ({
-    html: part,
-    text: stripHtml(part),
-  }));
-};
-
 // Copy selections made inside Diff Checker using the same canonical text and
 // safe HTML representation as the app's Copy buttons. Native browser copying
 // from nested result rows can add wrapper whitespace when pasted elsewhere.
@@ -959,6 +271,10 @@ const copyDiffCheckerSelection = (
   const range = selection.getRangeAt(0);
   const fragment = document.createElement('div');
   fragment.appendChild(range.cloneContents());
+  // Leave out line numbers and filler rows, and copy the real character
+  // instead of its visible marker.
+  fragment.querySelectorAll('[data-gutter], [data-filler]').forEach((el) => el.remove());
+  fragment.querySelectorAll('[data-raw]').forEach((el) => el.replaceWith(el.getAttribute('data-raw') ?? ''));
 
   const canonicalHtml = sanitizeHtml(fragment.innerHTML);
   const plainText = htmlToLines(canonicalHtml)
@@ -975,1189 +291,6 @@ const copyDiffCheckerSelection = (
   } catch {
     // Allow the browser's native copy behavior if custom clipboard writing fails.
   }
-};
-
-const graphemeSegmenter =
-  typeof Intl !== 'undefined' && 'Segmenter' in Intl
-    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-    : null;
-
-const splitIntoGraphemes = (value: string): string[] => {
-  if (graphemeSegmenter) {
-    return Array.from(
-      graphemeSegmenter.segment(value),
-      (part) => part.segment
-    );
-  }
-  // Fallback for browsers without Intl.Segmenter: preserve Unicode code points.
-  return Array.from(value);
-};
-
-const escapeHtmlText = (value: string): string =>
-  value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-
-const tokenizeHtmlLine = (lineHtml: string): HtmlToken[] => {
-  const tokens: HtmlToken[] = [];
-  const tmp = document.createElement('div');
-  tmp.innerHTML = lineHtml;
-
-  const walkNode = (node: Node, wrapperOpen: string, wrapperClose: string) => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const textContent = node.textContent ?? '';
-      for (const character of splitIntoGraphemes(textContent)) {
-        const safeCharacter = escapeHtmlText(character);
-        const characterHtml = wrapperOpen
-          ? wrapperOpen + safeCharacter + wrapperClose
-          : safeCharacter;
-        tokens.push({ text: character, html: characterHtml });
-      }
-    } else if (node.nodeType === Node.ELEMENT_NODE) {
-      const el = node as HTMLElement;
-      const tag = el.tagName.toLowerCase();
-      const attrs = el.attributes;
-      let attrStr = '';
-      for (let a = 0; a < attrs.length; a++) {
-        attrStr += ' ' + attrs[a].name + '="' + attrs[a].value + '"';
-      }
-      const openTag = '<' + tag + attrStr + '>';
-      const closeTag = '</' + tag + '>';
-      const newOpen = wrapperOpen + openTag;
-      const newClose = closeTag + wrapperClose;
-
-      for (let c = 0; c < node.childNodes.length; c++) {
-        walkNode(node.childNodes[c], newOpen, newClose);
-      }
-    }
-  };
-
-  for (let c = 0; c < tmp.childNodes.length; c++) {
-    walkNode(tmp.childNodes[c], '', '');
-  }
-
-  // Keep every grapheme, including leading/trailing spaces and control characters.
-
-  return tokens;
-};
-
-const computeLCS = (left: string[], right: string[]): boolean[][] => {
-  const m = left.length;
-  const n = right.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () =>
-    Array(n + 1).fill(0)
-  );
-
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (left[i - 1] === right[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
-      }
-    }
-  }
-
-  const inLCS: boolean[][] = [Array(m).fill(false), Array(n).fill(false)];
-
-  let i = m;
-  let j = n;
-  while (i > 0 && j > 0) {
-    if (left[i - 1] === right[j - 1]) {
-      inLCS[0][i - 1] = true;
-      inLCS[1][j - 1] = true;
-      i--;
-      j--;
-    } else if (dp[i - 1][j] > dp[i][j - 1]) {
-      i--;
-    } else {
-      j--;
-    }
-  }
-
-  return inLCS;
-};
-
-// Myers shortest-edit-path matching keeps character-level comparison fast
-// for long lines with only a few edits. Common prefixes and suffixes are
-// matched first to reduce the work for long pasted paragraphs.
-const computeCharacterLcsPairs = (
-  left: string[],
-  right: string[]
-): { oi: number; ni: number }[] => {
-  const matches: { oi: number; ni: number }[] = [];
-  let prefix = 0;
-
-  while (
-    prefix < left.length &&
-    prefix < right.length &&
-    left[prefix] === right[prefix]
-  ) {
-    matches.push({ oi: prefix, ni: prefix });
-    prefix++;
-  }
-
-  let suffix = 0;
-  while (
-    prefix + suffix < left.length &&
-    prefix + suffix < right.length &&
-    left[left.length - 1 - suffix] === right[right.length - 1 - suffix]
-  ) {
-    suffix++;
-  }
-
-  const leftEnd = left.length - suffix;
-  const rightEnd = right.length - suffix;
-  const middleLeft = leftEnd - prefix;
-  const middleRight = rightEnd - prefix;
-
-  if (middleLeft > 0 && middleRight > 0) {
-    // Bound trace memory for extremely different, very long paragraphs.
-    const maxEditDistance = Math.min(middleLeft + middleRight, 1024);
-    const offset = maxEditDistance + 1;
-    const vector = new Int32Array(maxEditDistance * 2 + 3);
-    vector.fill(-1);
-    vector[offset + 1] = 0;
-
-    const trace: Int32Array[] = [];
-    let finalDistance = -1;
-
-    for (let distance = 0; distance <= maxEditDistance; distance++) {
-      let finished = false;
-
-      for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
-        const index = offset + diagonal;
-        let x: number;
-
-        if (
-          diagonal === -distance ||
-          (diagonal !== distance && vector[index - 1] < vector[index + 1])
-        ) {
-          x = vector[index + 1];
-        } else {
-          x = vector[index - 1] + 1;
-        }
-
-        let y = x - diagonal;
-        while (
-          x < middleLeft &&
-          y < middleRight &&
-          left[prefix + x] === right[prefix + y]
-        ) {
-          x++;
-          y++;
-        }
-
-        vector[index] = x;
-        if (x >= middleLeft && y >= middleRight) {
-          finalDistance = distance;
-          finished = true;
-          break;
-        }
-      }
-
-      trace.push(vector.slice());
-      if (finished) break;
-    }
-
-    if (finalDistance >= 0) {
-      let x = middleLeft;
-      let y = middleRight;
-      const middleMatches: { oi: number; ni: number }[] = [];
-
-      for (let distance = finalDistance; distance >= 0; distance--) {
-        const currentVector = trace[distance];
-        const diagonal = x - y;
-        const index = offset + diagonal;
-        const previousDiagonal =
-          diagonal === -distance ||
-          (diagonal !== distance &&
-            currentVector[index - 1] < currentVector[index + 1])
-            ? diagonal + 1
-            : diagonal - 1;
-
-        const previousX = currentVector[offset + previousDiagonal];
-        const previousY = previousX - previousDiagonal;
-
-        while (x > previousX && y > previousY) {
-          middleMatches.push({
-            oi: prefix + x - 1,
-            ni: prefix + y - 1,
-          });
-          x--;
-          y--;
-        }
-
-        x = previousX;
-        y = previousY;
-      }
-
-      matches.push(...middleMatches.reverse());
-    }
-    // If the safety limit is reached, keep the exact common prefix/suffix.
-  }
-
-  for (let i = suffix; i > 0; i--) {
-    matches.push({
-      oi: left.length - i,
-      ni: right.length - i,
-    });
-  }
-
-  return matches;
-};
-
-const getFormattingTags = (html: string, text: string): string[] => {
-  const tags: string[] = [];
-  const trimmedText = text.trim();
-  if (!trimmedText) return tags;
-  const lower = html.toLowerCase();
-  if (lower.includes('<b>') || lower.includes('<strong>')) tags.push('bold');
-  if (lower.includes('<i>') || lower.includes('<em>')) tags.push('italic');
-  if (lower.includes('<u>')) tags.push('underline');
-  if (lower.includes('<s>') || lower.includes('<strike>'))
-    tags.push('strikethrough');
-  if (lower.includes('<sub>')) tags.push('subscript');
-  if (lower.includes('<sup>')) tags.push('superscript');
-  return tags;
-};
-
-const describeFormattingDiff = (
-  word: string,
-  oldHtml: string,
-  newHtml: string
-): string | null => {
-  const oldFmt = getFormattingTags(oldHtml, word);
-  const newFmt = getFormattingTags(newHtml, word);
-  const added = newFmt.filter((f) => !oldFmt.includes(f));
-  const removed = oldFmt.filter((f) => !newFmt.includes(f));
-  const parts: string[] = [];
-  if (added.length) parts.push(`${added.join(', ')} added in Changed Text`);
-  if (removed.length)
-    parts.push(`${removed.join(', ')} removed in Changed Text`);
-  if (parts.length === 0) return null;
-  return `"${word.trim()}" — ${parts.join('; ')}`;
-};
-
-const getFormattingChangeType = (
-  oldHtml: string,
-  newHtml: string,
-  text: string
-): ChangeType | null => {
-  const oldFmt = getFormattingTags(oldHtml, text);
-  const newFmt = getFormattingTags(newHtml, text);
-  const added = newFmt.filter((f) => !oldFmt.includes(f));
-  const removed = oldFmt.filter((f) => !newFmt.includes(f));
-  const allChanges = [...added, ...removed];
-  if (allChanges.length === 0) return null;
-  if (allChanges.includes('bold')) return 'bold_change';
-  if (allChanges.includes('italic')) return 'italic_change';
-  if (allChanges.includes('underline')) return 'underline_change';
-  if (allChanges.includes('strikethrough')) return 'strikethrough_change';
-  return 'other_formatting_change';
-};
-
-const computeCharacterDiff = (
-  oldLine: HtmlLine,
-  newLine: HtmlLine
-): {
-  oldSegments: WordSegment[];
-  newSegments: WordSegment[];
-  explanations: string[];
-} => {
-  const oldTokens = tokenizeHtmlLine(oldLine.html);
-  const newTokens = tokenizeHtmlLine(newLine.html);
-
-  const isWsOnly = (value: string): boolean => /^[\s\u00A0]+$/.test(value);
-  // Strict Unicode mode: compare exact grapheme sequences without folding
-  // NBSP into spaces or discarding zero-width and bidirectional control marks.
-  const normalizeForLCS = (value: string): string => value;
-
-  const oldTexts = oldTokens.map((token) => normalizeForLCS(token.text));
-  const newTexts = newTokens.map((token) => normalizeForLCS(token.text));
-  const m = oldTexts.length;
-  const n = newTexts.length;
-
-  const oldInLCS = Array(m).fill(false);
-  const newInLCS = Array(n).fill(false);
-  const explanations: string[] = [];
-  const formattingPairs: { oi: number; ni: number }[] = [];
-
-  // Match individual graphemes, not whole words.
-  const lcsPairs = computeCharacterLcsPairs(oldTexts, newTexts);
-  for (const { oi, ni } of lcsPairs) {
-    if (oldTokens[oi].html === newTokens[ni].html) {
-      oldInLCS[oi] = true;
-      newInLCS[ni] = true;
-    } else {
-      formattingPairs.push({ oi, ni });
-    }
-  }
-
-  const oldTokenChangeTypes: (ChangeType | undefined)[] = Array(m).fill(undefined);
-  const newTokenChangeTypes: (ChangeType | undefined)[] = Array(n).fill(undefined);
-  const matchedOldIndices = new Set(formattingPairs.map((pair) => pair.oi));
-  const matchedNewIndices = new Set(formattingPairs.map((pair) => pair.ni));
-
-  // Keep formatting and whitespace changes separate from spelling changes.
-  for (const { oi, ni } of formattingPairs) {
-    const character = oldTokens[oi].text;
-
-    if (isWsOnly(character)) {
-      if (oldTokens[oi].text !== newTokens[ni].text) {
-        oldTokenChangeTypes[oi] = 'spacing_change';
-        newTokenChangeTypes[ni] = 'spacing_change';
-      } else {
-        oldInLCS[oi] = true;
-        newInLCS[ni] = true;
-      }
-      continue;
-    }
-
-    const formattingChange = getFormattingChangeType(
-      oldTokens[oi].html,
-      newTokens[ni].html,
-      character
-    );
-    oldTokenChangeTypes[oi] = formattingChange ?? 'other_formatting_change';
-    newTokenChangeTypes[ni] = formattingChange ?? 'other_formatting_change';
-  }
-
-  // Pair unmatched spaces so spacing edits are not mistaken for spelling edits.
-  const unmatchedOldWhitespace: number[] = [];
-  const unmatchedNewWhitespace: number[] = [];
-
-  for (let index = 0; index < m; index++) {
-    if (
-      !oldInLCS[index] &&
-      !matchedOldIndices.has(index) &&
-      isWsOnly(oldTokens[index].text)
-    ) {
-      unmatchedOldWhitespace.push(index);
-    }
-  }
-  for (let index = 0; index < n; index++) {
-    if (
-      !newInLCS[index] &&
-      !matchedNewIndices.has(index) &&
-      isWsOnly(newTokens[index].text)
-    ) {
-      unmatchedNewWhitespace.push(index);
-    }
-  }
-
-  const pairedWhitespace = Math.min(
-    unmatchedOldWhitespace.length,
-    unmatchedNewWhitespace.length
-  );
-  for (let index = 0; index < pairedWhitespace; index++) {
-    const oi = unmatchedOldWhitespace[index];
-    const ni = unmatchedNewWhitespace[index];
-
-    if (oldTokens[oi].text !== newTokens[ni].text) {
-      oldTokenChangeTypes[oi] = 'spacing_change';
-      newTokenChangeTypes[ni] = 'spacing_change';
-    } else {
-      oldInLCS[oi] = true;
-      newInLCS[ni] = true;
-    }
-  }
-
-  for (let index = pairedWhitespace; index < unmatchedOldWhitespace.length; index++) {
-    oldTokenChangeTypes[unmatchedOldWhitespace[index]] = 'spacing_change';
-  }
-  for (let index = pairedWhitespace; index < unmatchedNewWhitespace.length; index++) {
-    newTokenChangeTypes[unmatchedNewWhitespace[index]] = 'spacing_change';
-  }
-
-  // Every remaining unmatched non-space grapheme is a local text change.
-  for (let index = 0; index < m; index++) {
-    if (
-      !oldInLCS[index] &&
-      !matchedOldIndices.has(index) &&
-      !isWsOnly(oldTokens[index].text)
-    ) {
-      oldTokenChangeTypes[index] = 'text_change';
-    }
-  }
-  for (let index = 0; index < n; index++) {
-    if (
-      !newInLCS[index] &&
-      !matchedNewIndices.has(index) &&
-      !isWsOnly(newTokens[index].text)
-    ) {
-      newTokenChangeTypes[index] = 'text_change';
-    }
-  }
-
-  // Merge adjacent formatting-only character edits into readable explanations.
-  const formattingRuns: {
-    lastOi: number;
-    lastNi: number;
-    changeType: ChangeType | undefined;
-    text: string;
-    oldHtml: string;
-    newHtml: string;
-  }[] = [];
-
-  for (const { oi, ni } of formattingPairs) {
-    const character = oldTokens[oi].text;
-    if (isWsOnly(character)) continue;
-
-    const changeType = oldTokenChangeTypes[oi];
-    const previous = formattingRuns[formattingRuns.length - 1];
-
-    if (
-      previous &&
-      previous.lastOi === oi - 1 &&
-      previous.lastNi === ni - 1 &&
-      previous.changeType === changeType
-    ) {
-      previous.lastOi = oi;
-      previous.lastNi = ni;
-      previous.text += character;
-      previous.oldHtml += oldTokens[oi].html;
-      previous.newHtml += newTokens[ni].html;
-    } else {
-      formattingRuns.push({
-        lastOi: oi,
-        lastNi: ni,
-        changeType,
-        text: character,
-        oldHtml: oldTokens[oi].html,
-        newHtml: newTokens[ni].html,
-      });
-    }
-  }
-
-  for (const run of formattingRuns) {
-    const description = describeFormattingDiff(
-      run.text,
-      run.oldHtml,
-      run.newHtml
-    );
-    if (description) explanations.push(description);
-  }
-
-  // Collect contiguous changed letters into words for easy-to-read explanations.
-  const collectChangedTextRuns = (
-    tokens: HtmlToken[],
-    inLcs: boolean[],
-    matchedIndices: Set<number>
-  ): string[] => {
-    const runs: string[] = [];
-    let current = '';
-
-    const flush = () => {
-      const value = current.trim();
-      if (value) runs.push(value);
-      current = '';
-    };
-
-    for (let index = 0; index < tokens.length; index++) {
-      if (
-        !inLcs[index] &&
-        !matchedIndices.has(index) &&
-        !isWsOnly(tokens[index].text)
-      ) {
-        current += tokens[index].text;
-      } else {
-        flush();
-      }
-    }
-
-    flush();
-    return runs;
-  };
-
-  const removedRuns = collectChangedTextRuns(
-    oldTokens,
-    oldInLCS,
-    matchedOldIndices
-  );
-  const addedRuns = collectChangedTextRuns(
-    newTokens,
-    newInLCS,
-    matchedNewIndices
-  );
-
-  const pairedChanges = Math.min(removedRuns.length, addedRuns.length);
-  for (let index = 0; index < pairedChanges; index++) {
-    explanations.push(
-      '"' + removedRuns[index] + '" changed to "' + addedRuns[index] + '"'
-    );
-  }
-  for (let index = pairedChanges; index < removedRuns.length; index++) {
-    explanations.push('"' + removedRuns[index] + '" removed');
-  }
-  for (let index = pairedChanges; index < addedRuns.length; index++) {
-    explanations.push('"' + addedRuns[index] + '" added');
-  }
-
-  const buildSegments = (
-    tokens: HtmlToken[],
-    inLcs: boolean[],
-    changeTypes: (ChangeType | undefined)[]
-  ): WordSegment[] => {
-    const segments: WordSegment[] = [];
-    let currentText = '';
-    let currentHtml = '';
-    let currentHighlighted = false;
-    let currentChangeType: ChangeType | undefined = undefined;
-
-    for (let index = 0; index < tokens.length; index++) {
-      const highlighted = !inLcs[index];
-      const changeType = changeTypes[index];
-
-      if (index === 0) {
-        currentHighlighted = highlighted;
-        currentChangeType = changeType;
-        currentText = tokens[index].text;
-        currentHtml = tokens[index].html;
-      } else if (
-        highlighted === currentHighlighted &&
-        changeType === currentChangeType
-      ) {
-        currentText += tokens[index].text;
-        currentHtml += tokens[index].html;
-      } else {
-        segments.push({
-          text: currentText,
-          html: currentHtml,
-          highlighted: currentHighlighted,
-          changeType: currentChangeType,
-        });
-        currentText = tokens[index].text;
-        currentHtml = tokens[index].html;
-        currentHighlighted = highlighted;
-        currentChangeType = changeType;
-      }
-    }
-
-    if (currentText) {
-      segments.push({
-        text: currentText,
-        html: currentHtml,
-        highlighted: currentHighlighted,
-        changeType: currentChangeType,
-      });
-    }
-
-    return segments;
-  };
-
-  return {
-    oldSegments: buildSegments(oldTokens, oldInLCS, oldTokenChangeTypes),
-    newSegments: buildSegments(newTokens, newInLCS, newTokenChangeTypes),
-    explanations,
-  };
-};
-
-const computeDiff = (leftHtml: string, rightHtml: string): DiffResult => {
-  const leftLines = htmlToLines(leftHtml);
-  const rightLines = htmlToLines(rightHtml);
-
-  // ── Quick check: if all non-empty content is the same (just different
-  //    line breaks / blank paragraphs), treat the whole thing as a line-break
-  //    change.  This prevents empty lines from acting as false LCS anchors
-  //    that split the comparison at the wrong points.
-  const leftNonEmptyLines = leftLines.filter((l) => l.text.length > 0);
-  const rightNonEmptyLines = rightLines.filter((l) => l.text.length > 0);
-  const stripZW = (s: string): string => s;
-  const normalizeWsGlobal = (s: string): string => stripZW(s);
-  const leftFullText = normalizeWsGlobal(
-    leftNonEmptyLines.map((l) => l.text).join(' ')
-  );
-  const rightFullText = normalizeWsGlobal(
-    rightNonEmptyLines.map((l) => l.text).join(' ')
-  );
-
-  const linesAreIdentical =
-    leftLines.length === rightLines.length &&
-    leftLines.every((l, i) => stripZW(l.html) === stripZW(rightLines[i].html));
-
-  // Check whether the line *structure* actually differs (not just formatting).
-  // If line count is the same and text per line matches, it's a formatting-only
-  // change (bold/italic/etc.) — let the normal diff handle it.
-  const lineStructureDiffers =
-    leftLines.length !== rightLines.length ||
-    leftLines.some((l, i) => normalizeWsGlobal(l.text) !== normalizeWsGlobal(rightLines[i].text));
-
-  // ── Shared helpers for marker-based line-break handling ──
-  // These are used by both the pre-check (same text, different breaks)
-  // and emitChunk (misaligned lines with text + break changes).
-  // Use a marker that cannot collide with a real symbol in either source text.
-  // A visible return symbol such as ↵ may legitimately occur in survey content.
-  const allSourceText = [...leftLines, ...rightLines].map((line) => line.text).join('');
-  let LINE_BREAK_MARKER = '';
-  for (let codePoint = 0xE000; codePoint <= 0xF8FF; codePoint++) {
-    const candidate = String.fromCharCode(codePoint);
-    if (!allSourceText.includes(candidate)) {
-      LINE_BREAK_MARKER = candidate;
-      break;
-    }
-  }
-  if (!LINE_BREAK_MARKER) {
-    for (let codePoint = 0xF0000; codePoint <= 0xFFFFD; codePoint++) {
-      const candidate = String.fromCodePoint(codePoint);
-      if (!allSourceText.includes(candidate)) {
-        LINE_BREAK_MARKER = candidate;
-        break;
-      }
-    }
-  }
-  if (!LINE_BREAK_MARKER) {
-    throw new Error('Unable to allocate an internal line-break marker.');
-  }
-  const markerRe = new RegExp(LINE_BREAK_MARKER, 'g');
-
-  const joinWithMarkers = (lines: HtmlLine[]): HtmlLine => {
-    const textParts: string[] = [];
-    const htmlParts: string[] = [];
-    for (let i = 0; i < lines.length; i++) {
-      if (i > 0) {
-        textParts.push(LINE_BREAK_MARKER);
-        htmlParts.push(LINE_BREAK_MARKER);
-      }
-      if (lines[i].text.length === 0) {
-        // Empty line — represent as an extra marker
-        textParts.push(LINE_BREAK_MARKER);
-        htmlParts.push(LINE_BREAK_MARKER);
-      } else {
-        textParts.push(lines[i].text);
-        htmlParts.push(lines[i].html);
-      }
-    }
-    return { text: textParts.join(' '), html: htmlParts.join(' ') };
-  };
-
-  // Post-process: convert ↵ segments to line_break_change and render as <br>
-  const processSegments = (segments: WordSegment[]): WordSegment[] =>
-    segments.map((seg) => {
-      if (!seg.text.includes(LINE_BREAK_MARKER)) return seg;
-      if (seg.highlighted) {
-        return {
-          ...seg,
-          changeType: 'line_break_change' as ChangeType,
-          html: seg.html.replace(markerRe, '<br>'),
-        };
-      }
-      return { ...seg, html: seg.html.replace(markerRe, '<br>') };
-    });
-
-  
-  if (
-    !linesAreIdentical &&
-    leftFullText === rightFullText &&
-    lineStructureDiffers
-  ) {
-    // Content is the same — only line breaks / blank paragraphs differ.
-    // Use ↵ markers so the word-diff highlights ONLY break points.
-    const left: DiffLine[] = [];
-    const right: DiffLine[] = [];
-    const explanations: DiffExplanation[] = [];
-
-    const leftJoined = joinWithMarkers(leftLines);
-    const rightJoined = joinWithMarkers(rightLines);
-    const characterDiff = computeCharacterDiff(leftJoined, rightJoined);
-
-    left.push({
-      type: 'line_break_change',
-      text: leftLines.map((l) => l.text).join('\n'),
-      html: leftJoined.html,
-      lineNumber: 1,
-      wordSegments: processSegments(characterDiff.oldSegments),
-    });
-    right.push({
-      type: 'line_break_change',
-      text: rightLines.map((l) => l.text).join('\n'),
-      html: rightJoined.html,
-      lineNumber: 1,
-      wordSegments: processSegments(characterDiff.newSegments),
-    });
-
-    return { left, right, explanations };
-  }
-
-  const leftKeys = leftLines.map((l) => stripZW(l.text));
-  const rightKeys = rightLines.map((l) => stripZW(l.text));
-  const inLCS = computeLCS(leftKeys, rightKeys);
-
-  const left: DiffLine[] = [];
-  const right: DiffLine[] = [];
-  const explanations: DiffExplanation[] = [];
-
-  const emitChunk = (
-    leftChunk: { line: HtmlLine; idx: number }[],
-    rightChunk: { line: HtmlLine; idx: number }[]
-  ) => {
-    if (leftChunk.length > 0 && rightChunk.length > 0) {
-      // Filter out empty lines (blank paragraphs) for joining/comparison
-      const leftNonEmpty = leftChunk.filter((c) => c.line.text.length > 0);
-      const rightNonEmpty = rightChunk.filter((c) => c.line.text.length > 0);
-
-      // If only empty lines differ (one side has extra blank paragraphs)
-      if (leftNonEmpty.length === 0 && rightNonEmpty.length === 0) {
-        // Both chunks are just empty lines — show as line break changes
-        const maxLen = Math.max(leftChunk.length, rightChunk.length);
-        for (let k = 0; k < maxLen; k++) {
-          left.push({
-            type: 'line_break_change',
-            text: k < leftChunk.length ? leftChunk[k].line.text : '',
-            html: k < leftChunk.length ? leftChunk[k].line.html : '',
-            lineNumber: k < leftChunk.length ? leftChunk[k].idx + 1 : null,
-          });
-          right.push({
-            type: 'line_break_change',
-            text: k < rightChunk.length ? rightChunk[k].line.text : '',
-            html: k < rightChunk.length ? rightChunk[k].line.html : '',
-            lineNumber: k < rightChunk.length ? rightChunk[k].idx + 1 : null,
-          });
-        }
-        return;
-      }
-
-      // Check if lines match 1:1 (same count and same text per line)
-      const leftJoinedText = leftNonEmpty.map((c) => c.line.text).join(' ');
-      const rightJoinedText = rightNonEmpty.map((c) => c.line.text).join(' ');
-      const linesMatch =
-        leftNonEmpty.length === rightNonEmpty.length &&
-        leftNonEmpty.every(
-          (c, k) => c.line.text === rightNonEmpty[k].line.text
-        );
-
-      // Normalize whitespace to detect line break changes even when spacing differs
-      // Only classify a line-break-only change when joined text is exactly equal.
-      // Multiple spaces, tabs and NBSPs remain real differences.
-      const isLineBreakChange = !linesMatch && leftJoinedText === rightJoinedText;
-
-      if (isLineBreakChange) {
-        // Line break change (possibly with spacing differences)
-        // Join and do character-level diff — will only highlight spacing diffs, not words
-        const leftJoined: HtmlLine = {
-          text: leftJoinedText,
-          html: leftNonEmpty.map((c) => c.line.html).join(' '),
-        };
-        const rightJoined: HtmlLine = {
-          text: rightJoinedText,
-          html: rightNonEmpty.map((c) => c.line.html).join(' '),
-        };
-        const characterDiff = computeCharacterDiff(leftJoined, rightJoined);
-        const hasWordChanges = characterDiff.oldSegments.some(
-          (s) =>
-            s.changeType !== undefined &&
-            s.changeType !== 'spacing_change' &&
-            !/^[\s\u00A0]+$/.test(s.text)
-        );
-
-        if (hasWordChanges) {
-          // Joined text matched after normalizing, but word diff found formatting/text changes
-          // Show as line_break_change with word highlights
-          left.push({
-            type: 'line_break_change',
-            text: leftJoinedText,
-            html: leftJoined.html,
-            lineNumber: leftChunk[0].idx + 1,
-            wordSegments: characterDiff.oldSegments,
-          });
-          right.push({
-            type: 'line_break_change',
-            text: rightJoinedText,
-            html: rightJoined.html,
-            lineNumber: rightChunk[0].idx + 1,
-            wordSegments: characterDiff.newSegments,
-          });
-        } else if (leftJoinedText === rightJoinedText) {
-          // Pure line break change — no spacing or text diffs at all
-          const maxLen = Math.max(leftChunk.length, rightChunk.length);
-          for (let k = 0; k < maxLen; k++) {
-            if (k < leftChunk.length) {
-              left.push({
-                type: 'line_break_change',
-                text: leftChunk[k].line.text,
-                html: leftChunk[k].line.html,
-                lineNumber: leftChunk[k].idx + 1,
-              });
-            } else {
-              left.push({
-                type: 'line_break_change',
-                text: '',
-                html: '',
-                lineNumber: null,
-              });
-            }
-            if (k < rightChunk.length) {
-              right.push({
-                type: 'line_break_change',
-                text: rightChunk[k].line.text,
-                html: rightChunk[k].line.html,
-                lineNumber: rightChunk[k].idx + 1,
-              });
-            } else {
-              right.push({
-                type: 'line_break_change',
-                text: '',
-                html: '',
-                lineNumber: null,
-              });
-            }
-          }
-        } else {
-          // Line break + spacing changes — show joined with spacing highlights
-          left.push({
-            type: 'line_break_change',
-            text: leftJoinedText,
-            html: leftJoined.html,
-            lineNumber: leftChunk[0].idx + 1,
-            wordSegments: characterDiff.oldSegments,
-          });
-          right.push({
-            type: 'line_break_change',
-            text: rightJoinedText,
-            html: rightJoined.html,
-            lineNumber: rightChunk[0].idx + 1,
-            wordSegments: characterDiff.newSegments,
-          });
-        }
-
-        for (const desc of characterDiff.explanations) {
-          explanations.push({
-            line: leftChunk[0].idx + 1,
-            description: desc,
-            type: desc.includes('changed to')
-              ? 'text_change'
-              : desc.includes('added in') || desc.includes('removed in')
-                ? 'formatting_change'
-                : 'text_change',
-          });
-        }
-      } else {
-        // Compare line alignment using graphemes (user-perceived characters),
-        // not word counts. If line counts differ, or the joined paragraph has a
-        // materially stronger character match than the same-index line pairs,
-        // compare the whole changed block so spelling edits stay local.
-        const characterSimilarity = (leftText: string, rightText: string): number => {
-          const leftCharacters = splitIntoGraphemes(stripZW(leftText));
-          const rightCharacters = splitIntoGraphemes(stripZW(rightText));
-          const maxLength = Math.max(leftCharacters.length, rightCharacters.length);
-          if (maxLength === 0) return 1;
-          return computeCharacterLcsPairs(leftCharacters, rightCharacters).length / maxLength;
-        };
-
-        const leftJoinedMis = joinWithMarkers(leftNonEmpty.map((c) => c.line));
-        const rightJoinedMis = joinWithMarkers(rightNonEmpty.map((c) => c.line));
-        const joinedSimilarity = characterSimilarity(
-          leftNonEmpty.map((c) => c.line.text).join(' '),
-          rightNonEmpty.map((c) => c.line.text).join(' ')
-        );
-
-        let pairedMatches = 0;
-        let pairedMaximum = 0;
-        const pairedLineCount = Math.min(leftNonEmpty.length, rightNonEmpty.length);
-        for (let k = 0; k < pairedLineCount; k++) {
-          const leftText = stripZW(leftNonEmpty[k].line.text);
-          const rightText = stripZW(rightNonEmpty[k].line.text);
-          const leftLength = splitIntoGraphemes(leftText).length;
-          const rightLength = splitIntoGraphemes(rightText).length;
-          pairedMatches += computeCharacterLcsPairs(
-            splitIntoGraphemes(leftText),
-            splitIntoGraphemes(rightText)
-          ).length;
-          pairedMaximum += Math.max(leftLength, rightLength);
-        }
-
-        const pairedSimilarity =
-          pairedMaximum === 0 ? 1 : pairedMatches / pairedMaximum;
-        const shouldCompareTogether =
-          joinedSimilarity > pairedSimilarity + 0.12;
-
-        if (shouldCompareTogether) {
-          const characterDiffMis = computeCharacterDiff(leftJoinedMis, rightJoinedMis);
-
-          left.push({
-            type: 'line_break_change',
-            text: leftNonEmpty.map((c) => c.line.text).join('\n'),
-            html: leftJoinedMis.html,
-            lineNumber: leftChunk[0].idx + 1,
-            wordSegments: processSegments(characterDiffMis.oldSegments),
-          });
-          right.push({
-            type: 'line_break_change',
-            text: rightNonEmpty.map((c) => c.line.text).join('\n'),
-            html: rightJoinedMis.html,
-            lineNumber: rightChunk[0].idx + 1,
-            wordSegments: processSegments(characterDiffMis.newSegments),
-          });
-
-          for (const desc of characterDiffMis.explanations) {
-            explanations.push({
-              line: leftChunk[0].idx + 1,
-              description: desc,
-              type: desc.includes('changed to')
-                ? 'text_change'
-                : desc.includes('added in') || desc.includes('removed in')
-                  ? 'formatting_change'
-                  : 'text_change',
-            });
-          }
-          return;
-        }
-
-        // Interleaving walk: process lines in original chunk order,
-        // emitting empties as line_break_change, pairing non-empties
-        // 1:1 for character diffs, and handling surplus lines as
-        // removed/added when one side is exhausted.
-        {
-          let li = 0;
-          let ri = 0;
-          while (li < leftChunk.length || ri < rightChunk.length) {
-            const lEmpty =
-              li < leftChunk.length && leftChunk[li].line.text.length === 0;
-            const rEmpty =
-              ri < rightChunk.length && rightChunk[ri].line.text.length === 0;
-
-            if (lEmpty && !rEmpty) {
-              // Extra empty on left — line break change
-              left.push({
-                type: 'line_break_change',
-                text: '',
-                html: '',
-                lineNumber: leftChunk[li].idx + 1,
-              });
-              right.push({
-                type: 'line_break_change',
-                text: '',
-                html: '',
-                lineNumber: null,
-              });
-              li++;
-            } else if (rEmpty && !lEmpty) {
-              // Extra empty on right — line break change
-              left.push({
-                type: 'line_break_change',
-                text: '',
-                html: '',
-                lineNumber: null,
-              });
-              right.push({
-                type: 'line_break_change',
-                text: '',
-                html: '',
-                lineNumber: rightChunk[ri].idx + 1,
-              });
-              ri++;
-            } else if (lEmpty && rEmpty) {
-              // Both empty — matched, skip
-              li++;
-              ri++;
-            } else if (li < leftChunk.length && ri < rightChunk.length) {
-              // Both non-empty — compare
-              const characterDiff = computeCharacterDiff(
-                leftChunk[li].line,
-                rightChunk[ri].line
-              );
-              left.push({
-                type: 'modified',
-                text: leftChunk[li].line.text,
-                html: leftChunk[li].line.html,
-                lineNumber: leftChunk[li].idx + 1,
-                wordSegments: characterDiff.oldSegments,
-              });
-              right.push({
-                type: 'modified',
-                text: rightChunk[ri].line.text,
-                html: rightChunk[ri].line.html,
-                lineNumber: rightChunk[ri].idx + 1,
-                wordSegments: characterDiff.newSegments,
-              });
-              for (const desc of characterDiff.explanations) {
-                explanations.push({
-                  line: leftChunk[li].idx + 1,
-                  description: desc,
-                  type: desc.includes('changed to')
-                    ? 'text_change'
-                    : desc.includes('added in') || desc.includes('removed in')
-                      ? 'formatting_change'
-                      : 'text_change',
-                });
-              }
-              li++;
-              ri++;
-            } else if (li < leftChunk.length) {
-              // Right side exhausted — remaining left lines
-              const isEmpty = leftChunk[li].line.text.length === 0;
-              left.push({
-                type: isEmpty ? 'line_break_change' : 'removed',
-                text: leftChunk[li].line.text,
-                html: leftChunk[li].line.html,
-                lineNumber: leftChunk[li].idx + 1,
-              });
-              right.push({
-                type: isEmpty ? 'line_break_change' : 'removed',
-                text: '',
-                html: '',
-                lineNumber: null,
-              });
-              if (!isEmpty) {
-                explanations.push({
-                  line: leftChunk[li].idx + 1,
-                  description: `Line removed: "${leftChunk[li].line.text}"`,
-                  type: 'line_removed',
-                });
-              }
-              li++;
-            } else if (ri < rightChunk.length) {
-              // Left side exhausted — remaining right lines
-              const isEmpty = rightChunk[ri].line.text.length === 0;
-              left.push({
-                type: isEmpty ? 'line_break_change' : 'added',
-                text: '',
-                html: '',
-                lineNumber: null,
-              });
-              right.push({
-                type: isEmpty ? 'line_break_change' : 'added',
-                text: rightChunk[ri].line.text,
-                html: rightChunk[ri].line.html,
-                lineNumber: rightChunk[ri].idx + 1,
-              });
-              if (!isEmpty) {
-                explanations.push({
-                  line: rightChunk[ri].idx + 1,
-                  description: `Line added: "${rightChunk[ri].line.text}"`,
-                  type: 'line_added',
-                });
-              }
-              ri++;
-            }
-          }
-        }
-      }
-    } else if (leftChunk.length > 0) {
-      // If every line in the chunk is empty, it's a blank-paragraph
-      // difference — show as line_break_change (emerald) instead of removed.
-      const allEmpty = leftChunk.every((c) => c.line.text.length === 0);
-      for (const c of leftChunk) {
-        left.push({
-          type: allEmpty ? 'line_break_change' : 'removed',
-          text: c.line.text,
-          html: c.line.html,
-          lineNumber: c.idx + 1,
-        });
-        right.push({
-          type: allEmpty ? 'line_break_change' : 'removed',
-          text: '',
-          html: '',
-          lineNumber: null,
-        });
-        if (!allEmpty) {
-          explanations.push({
-            line: c.idx + 1,
-            description: `Line removed: "${c.line.text}"`,
-            type: 'line_removed',
-          });
-        }
-      }
-    } else if (rightChunk.length > 0) {
-      const allEmpty = rightChunk.every((c) => c.line.text.length === 0);
-      for (const c of rightChunk) {
-        left.push({
-          type: allEmpty ? 'line_break_change' : 'added',
-          text: '',
-          html: '',
-          lineNumber: null,
-        });
-        right.push({
-          type: allEmpty ? 'line_break_change' : 'added',
-          text: c.line.text,
-          html: c.line.html,
-          lineNumber: c.idx + 1,
-        });
-        if (!allEmpty) {
-          explanations.push({
-            line: c.idx + 1,
-            description: `Line added: "${c.line.text}"`,
-            type: 'line_added',
-          });
-        }
-      }
-    }
-  };
-
-  let li = 0;
-  let ri = 0;
-
-  while (li < leftLines.length || ri < rightLines.length) {
-    // Both in LCS → unchanged
-    if (
-      li < leftLines.length &&
-      ri < rightLines.length &&
-      inLCS[0][li] &&
-      inLCS[1][ri]
-    ) {
-      // LCS matched but actual HTML may differ (e.g. spacing) — do token-level diff
-      
-      if (stripZW(leftLines[li].html) !== stripZW(rightLines[ri].html)) {
-        const characterDiff = computeCharacterDiff(leftLines[li], rightLines[ri]);
-        const hasChanges = characterDiff.oldSegments.some((s) => s.highlighted);
-        
-        if (hasChanges) {
-          left.push({
-            type: 'modified',
-            text: leftLines[li].text,
-            html: leftLines[li].html,
-            lineNumber: li + 1,
-            wordSegments: characterDiff.oldSegments,
-          });
-          right.push({
-            type: 'modified',
-            text: rightLines[ri].text,
-            html: rightLines[ri].html,
-            lineNumber: ri + 1,
-            wordSegments: characterDiff.newSegments,
-          });
-          for (const desc of characterDiff.explanations) {
-            explanations.push({ line: li + 1, description: desc, type: 'text_change' });
-          }
-          li++;
-          ri++;
-          continue;
-        }
-      }
-      left.push({
-        type: 'unchanged',
-        text: leftLines[li].text,
-        html: leftLines[li].html,
-        lineNumber: li + 1,
-      });
-      right.push({
-        type: 'unchanged',
-        text: rightLines[ri].text,
-        html: rightLines[ri].html,
-        lineNumber: ri + 1,
-      });
-      li++;
-      ri++;
-      continue;
-    }
-
-    // Collect consecutive unmatched lines on both sides
-    const leftChunk: { line: HtmlLine; idx: number }[] = [];
-    const rightChunk: { line: HtmlLine; idx: number }[] = [];
-    while (li < leftLines.length && !inLCS[0][li]) {
-      leftChunk.push({ line: leftLines[li], idx: li });
-      li++;
-    }
-    while (ri < rightLines.length && !inLCS[1][ri]) {
-      rightChunk.push({ line: rightLines[ri], idx: ri });
-      ri++;
-    }
-
-    emitChunk(leftChunk, rightChunk);
-  }
-
-  return { left, right, explanations };
 };
 
 const getLineClassName = (
@@ -2270,34 +403,19 @@ const toVisibleCharacterHtml = (html: string): string => {
     '\u2069': '⟦PDI⟧',
     '\uFEFF': '⟦BOM⟧',
   };
-  const withReturnMarkers = html.replace(/<br\s*\/?\s*>/gi, '<span class="rounded bg-fuchsia-200/80 px-1 text-[10px] font-bold text-fuchsia-950">↵ RETURN</span>');
+  const withReturnMarkers = html
+    .replace(/<span data-raw=""[^>]*>↵<\/span>/g, '')
+    .replace(/<br\s*\/?\s*>/gi, '<span data-raw="" class="rounded bg-fuchsia-200/80 px-1 text-[10px] font-bold text-fuchsia-950">↵&#32;RETURN</span><br>');
   return withReturnMarkers.split(/(<[^>]*>)/g).map((part) => {
     if (part.startsWith('<')) return part;
     const decoded = part.replace(/&nbsp;/gi, '\u00A0');
     return Array.from(decoded, (character) => {
       const marker = markerMap[character];
       return marker
-        ? '<span class="rounded bg-fuchsia-200/80 px-0.5 text-[10px] font-bold text-fuchsia-950" title="Invisible or whitespace character">' + marker + '</span>'
+        ? '<span data-raw="' + character + '" class="rounded bg-fuchsia-200/80 px-0.5 text-[10px] font-bold text-fuchsia-950" title="Invisible or whitespace character">' + marker + '</span>'
         : character;
     }).join('');
   }).join('');
-};
-const excelClipboardHtmlToEditorHtml = (clipboardHtml: string): string | null => {
-  try {
-    const parsed = new DOMParser().parseFromString(clipboardHtml, 'text/html');
-    const tables = Array.from(parsed.querySelectorAll('table'));
-    if (tables.length === 0) return null;
-
-    return tables.map((table) => {
-      const rows = Array.from(table.rows);
-      return rows.map((row) => {
-        const cells = Array.from(row.cells);
-        return cells.map((cell) => sanitizeHtml(cell.innerHTML)).join('\t');
-      }).join('<br>');
-    }).join('<br><br>');
-  } catch {
-    return null;
-  }
 };
 
 const RichTextEditor = ({
@@ -2307,7 +425,7 @@ const RichTextEditor = ({
   palette,
 }: {
   html: string;
-  onHtmlChange: (newHtml: string) => void;
+  onHtmlChange: (newHtml: string, isPaste?: boolean) => void;
   placeholder: string;
   palette: ThemePalette;
 }) => {
@@ -2315,8 +433,9 @@ const RichTextEditor = ({
   const gutterRef = useRef<HTMLDivElement>(null);
   const internalHtmlRef = useRef(html);
   const initializedRef = useRef(false);
+  const pastingRef = useRef(false);
   const [isEmpty, setIsEmpty] = useState(!html);
-  const lineCount = html ? Math.max(1, htmlToLines(html).length) : 1;
+  const lineCount = useMemo(() => (html ? Math.max(1, htmlToLines(html).length) : 1), [html]);
 
   const syncGutterScroll = () => {
     if (editorRef.current && gutterRef.current) {
@@ -2343,7 +462,8 @@ const RichTextEditor = ({
   }, [html]);
 
   const handleInput = useCallback(() => {
-    if (editorRef.current) {
+    // A paste reports itself once, after the text is in place.
+    if (editorRef.current && !pastingRef.current) {
       const current = editorRef.current.innerHTML;
       internalHtmlRef.current = current;
       setIsEmpty(!editorRef.current.textContent?.trim());
@@ -2353,172 +473,70 @@ const RichTextEditor = ({
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLDivElement>) => {
-     const clipboardHtml = e.clipboardData.getData('text/html');
-
-const clipboardText = e.clipboardData.getData('text/plain');
-
-const clipboardRtf = e.clipboardData.getData('text/rtf');
-
-// KEEP ORIGINAL UNICODE CHARACTERS
-
-const safeClipboardText = clipboardText;
-
-
-      // DEBUG: Log clipboard contents to diagnose paste issues
-      
-      
-      
-      
-
-
-      // When clipboard has RTF but no HTML (VDI tools), parse RTF ourselves
-      // since Chrome ignores RTF formatting on native paste.
-      if (!clipboardHtml && clipboardRtf) {
-        e.preventDefault();
-        const rtfHtml = sanitizeHtml(rtfToHtml(clipboardRtf));
-        
-        if (editorRef.current) {
-          const editorIsEmpty = !editorRef.current.textContent;
-          if (editorIsEmpty) {
-            editorRef.current.innerHTML = rtfHtml;
-          } else {
-            editorRef.current.focus();
-            const didInsert = document.execCommand('insertHTML', false, rtfHtml);
-            if (!didInsert) {
-              editorRef.current.innerHTML += rtfHtml;
-            }
-          }
-          const current = editorRef.current.innerHTML;
-          internalHtmlRef.current = current;
-          setIsEmpty(!editorRef.current.textContent?.trim());
-          onHtmlChange(current);
-        }
-        return;
-      }
-
-
-      // No HTML and no RTF (pure plain text or VDI without RTF) —
-      // prevent default and insert escaped text ourselves so angle brackets
-      // (e.g. <Service Code>) aren't interpreted as HTML by contentEditable.
-      if (!clipboardHtml) {
-        e.preventDefault();
-        const escaped = (safeClipboardText || '')
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/(https?:\/\/[^\s&<]+)/g, '<a href="$1">$1</a>')
-          .replace(/\r\n|\r|\n/g, '<br>');
-        if (editorRef.current) {
-          const editorIsEmpty = !editorRef.current.textContent;
-          if (editorIsEmpty) {
-            editorRef.current.innerHTML = escaped;
-          } else {
-            editorRef.current.focus();
-            const didInsert = document.execCommand('insertHTML', false, escaped);
-            if (!didInsert) {
-              editorRef.current.innerHTML += escaped;
-            }
-          }
-          const current = editorRef.current.innerHTML;
-          internalHtmlRef.current = current;
-          setIsEmpty(!editorRef.current.textContent?.trim());
-          onHtmlChange(current);
-        }
-        return;
-      }
-
-
+      const clipboardHtml = e.clipboardData.getData('text/html');
+      const clipboardText = e.clipboardData.getData('text/plain');
+      const clipboardRtf = e.clipboardData.getData('text/rtf');
       e.preventDefault();
 
-
       let cleanedHtml: string;
-
-      const plainTextToHtml = (text: string) =>
-        text
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/\r\n|\r|\n/g, '<br>');
-
       if (clipboardHtml) {
-        const isDiffCheckerCopy = /data-diff-checker-copy\s*=\s*[\"']true[\"']/i.test(clipboardHtml);
-        const looksLikeExcel =
-          /<table/i.test(clipboardHtml) ||
-          /Microsoft Excel/i.test(clipboardHtml) ||
-          /x:|class=xl/i.test(clipboardHtml);
-        const looksLikeWord =
-          /mso-|xmlns:w=|class=[\"'][^\"']*Mso/i.test(clipboardHtml);
+        const isDiffCheckerCopy = /data-diff-checker-copy\s*=\s*["']true["']/i.test(clipboardHtml);
+        const hasTable = /<table/i.test(clipboardHtml);
+        const looksLikeWord = /mso-|xmlns:w=|class=["'][^"']*Mso/i.test(clipboardHtml);
 
-        // Excel: one logical line per worksheet row, with a literal tab between
-        // cells. Do not flatten the table into spaces.
-        const excelHtml = looksLikeExcel
-          ? excelClipboardHtmlToEditorHtml(clipboardHtml)
-          : null;
-
-        if (isDiffCheckerCopy) {
-          // This fragment was already sanitised by our own Copy button.
-          // Extract it verbatim rather than normalising it a second time.
-          const parsedClipboard = new DOMParser().parseFromString(clipboardHtml, 'text/html');
-          const internalWrapper = parsedClipboard.querySelector('[data-diff-checker-copy="true"]');
-          cleanedHtml = internalWrapper?.innerHTML ?? plainTextToHtml(safeClipboardText);
-        } else if (excelHtml !== null) {
-          cleanedHtml = excelHtml;
-        } else {
-          // Word and survey-translator HTML: preserve block paragraphs, explicit
-          // line breaks, inline formatting, Unicode spaces and direction marks.
-          cleanedHtml = sanitizeHtml(clipboardHtml, {
-            mergeDivParagraphFragments: looksLikeWord,
-          });
-        }
+        // Always clean pasted HTML, even if it claims to come from this app.
+        cleanedHtml = sanitizeHtml(clipboardHtml, {
+          mergeDivParagraphFragments: looksLikeWord && !isDiffCheckerCopy,
+        });
 
         // Some translator tools provide more dependable line structure in the
-        // plain-text clipboard flavour. Use it only if HTML omitted returns and
-        // there are no meaningful formatting tags that would be lost.
-        const htmlBreakCount = (cleanedHtml.match(/<br\s*\/?>/gi) || []).length;
-        const plainBreakCount = (safeClipboardText.match(/\r\n|\r|\n/g) || []).length;
-        const hasMeaningfulFormatting = /<(b|strong|i|em|u|s|strike|sub|sup|a)\b/i.test(cleanedHtml);
+        // plain-text clipboard flavour. Use it only if HTML lost whole lines and
+        // there is no formatting that would be lost with it.
+        const plainText = clipboardText.replace(/(\r\n|\r|\n)$/, '');
+        const countFilledLines = (lines: string[]) => lines.filter((line) => line.trim()).length;
+        const htmlLineCount = countFilledLines(htmlToLines(cleanedHtml).map((line) => line.text));
+        const plainLineCount = countFilledLines(plainText.split(/\r\n|\r|\n/));
+        const hasMeaningfulFormatting = /<(b|i|u|s|sub|sup|a)\b/i.test(cleanedHtml);
 
         if (
           !isDiffCheckerCopy &&
-          excelHtml === null &&
+          !hasTable &&
           !hasMeaningfulFormatting &&
-          plainBreakCount > htmlBreakCount
+          plainLineCount > htmlLineCount
         ) {
-          cleanedHtml = plainTextToHtml(safeClipboardText);
+          cleanedHtml = plainTextToHtml(plainText);
         }
-
-        if (!cleanedHtml.trim() && safeClipboardText) {
-          cleanedHtml = plainTextToHtml(safeClipboardText);
-        }
+        if (!cleanedHtml.trim() && clipboardText) cleanedHtml = plainTextToHtml(clipboardText);
+      } else if (clipboardRtf) {
+        // VDI tools offer RTF without HTML, and Chrome ignores RTF formatting.
+        cleanedHtml = sanitizeHtml(rtfToHtml(clipboardRtf));
+        if (!cleanedHtml.trim() && clipboardText) cleanedHtml = plainTextToHtml(clipboardText);
       } else {
-        cleanedHtml = plainTextToHtml(safeClipboardText || '');
+        cleanedHtml = plainTextToLinkedHtml(clipboardText);
       }
 
-      if (!editorRef.current) return;
+      const editor = editorRef.current;
+      if (!editor) return;
 
-      // Direct innerHTML set — simple and reliable
-      const editorIsEmpty = !editorRef.current.textContent;
-      if (editorIsEmpty) {
-        editorRef.current.innerHTML = cleanedHtml;
-        // Move cursor to end only when editor was empty (innerHTML reset loses cursor)
-        const sel = window.getSelection();
-        if (sel) {
-          sel.selectAllChildren(editorRef.current);
-          sel.collapseToEnd();
+      if (!editor.textContent) {
+        editor.innerHTML = cleanedHtml;
+        const selection = window.getSelection();
+        if (selection) {
+          selection.selectAllChildren(editor);
+          selection.collapseToEnd();
         }
       } else {
-        // Editor has existing content — insert at cursor (browser keeps cursor in place)
-        editorRef.current.focus();
+        editor.focus();
+        pastingRef.current = true;
         const didInsert = document.execCommand('insertHTML', false, cleanedHtml);
-        if (!didInsert) {
-          editorRef.current.innerHTML += cleanedHtml;
-        }
+        pastingRef.current = false;
+        if (!didInsert) editor.innerHTML += cleanedHtml;
       }
 
-      const current = editorRef.current.innerHTML;
+      const current = editor.innerHTML;
       internalHtmlRef.current = current;
-      setIsEmpty(!editorRef.current.textContent?.trim());
-      onHtmlChange(current);
+      setIsEmpty(!editor.textContent?.trim());
+      onHtmlChange(current, true);
     },
     [onHtmlChange]
   );
@@ -2557,11 +575,38 @@ const safeClipboardText = clipboardText;
   );
 };
 
+interface SourcePair {
+  left: string;
+  right: string;
+}
+
+interface EditHistory {
+  items: SourcePair[];
+  index: number;
+  // Side and time of the last typed edit; null after a paste, swap or clear.
+  typing: { side: 'left' | 'right'; at: number } | null;
+}
+
+const getTextMetrics = (html: string) => {
+  const logicalLines = htmlToLines(html);
+  const plain = logicalLines.map((line) => line.text).join('\n');
+  const graphemes = splitIntoGraphemes(plain).length;
+  return {
+    graphemes,
+    codePoints: Array.from(plain).length,
+    lines: logicalLines.length,
+  };
+};
+
+const EMPTY_HISTORY: EditHistory = { items: [{ left: '', right: '' }], index: 0, typing: null };
+const TYPING_PAUSE_MS = 1000;
+const MAX_HISTORY = 200;
+const MAX_LISTED_CHANGES = 100;
+
 const TextCompare = () => {
   const [leftHtml, setLeftHtml] = useState('');
   const [rightHtml, setRightHtml] = useState('');
-  const [history, setHistory] = useState<{ left: string; right: string }[]>([]);
-  const [historyIndex, setHistoryIndex] = useState(-1);
+  const [history, setHistory] = useState<EditHistory>(EMPTY_HISTORY);
   const [diffResult, setDiffResult] = useState<DiffResult | null>(null);
   const [isEditing, setIsEditing] = useState(true);
   const [isIdentical, setIsIdentical] = useState(false);
@@ -2575,6 +620,7 @@ const TextCompare = () => {
   const [showReviewSet, setShowReviewSet] = useState(true);
   const [showInvisible, setShowInvisible] = useState(false);
   const [showOnlyMistakes, setShowOnlyMistakes] = useState(false);
+  const [showAllChanges, setShowAllChanges] = useState(false);
   const [unicodeSelfTestResults, setUnicodeSelfTestResults] = useState<UnicodeSelfTestResult[] | null>(null);
 
   useEffect(() => {
@@ -2607,39 +653,44 @@ const TextCompare = () => {
     }
   };
 
-  const saveHistory = (left: string, right: string) => {
-    const newHistory = history.slice(0, historyIndex + 1);
-    newHistory.push({ left, right });
-    setHistory(newHistory);
-    setHistoryIndex(newHistory.length - 1);
-  };
+  // Typing without a pause becomes one undo step; anything else is its own step.
+  const saveHistory = useCallback((pair: SourcePair, typedSide: 'left' | 'right' | null = null) => {
+    const now = Date.now();
+    setHistory((current) => {
+      const continuesTyping =
+        typedSide !== null &&
+        current.typing?.side === typedSide &&
+        now - current.typing.at < TYPING_PAUSE_MS &&
+        current.index === current.items.length - 1;
+      const kept = current.items.slice(0, continuesTyping ? current.index : current.index + 1);
+      const items = [...kept, pair].slice(-MAX_HISTORY);
+      return {
+        items,
+        index: items.length - 1,
+        typing: typedSide ? { side: typedSide, at: now } : null,
+      };
+    });
+  }, []);
 
-  const handleUndo = () => {
-    if (historyIndex > 0) {
-      const prev = history[historyIndex - 1];
-      setLeftHtml(prev.left);
-      setRightHtml(prev.right);
-      setHistoryIndex(historyIndex - 1);
-      setDiffResult(null);
-      setIsEditing(true);
-    }
+  const goToHistory = (index: number) => {
+    const target = history.items[index];
+    if (!target) return;
+    setLeftHtml(target.left);
+    setRightHtml(target.right);
+    setHistory({ ...history, index, typing: null });
+    setDiffResult(null);
+    setIsIdentical(false);
+    setComparisonIsStale(false);
+    setIsEditing(true);
   };
-
-  const handleRedo = () => {
-    if (historyIndex < history.length - 1) {
-      const next = history[historyIndex + 1];
-      setLeftHtml(next.left);
-      setRightHtml(next.right);
-      setHistoryIndex(historyIndex + 1);
-      setDiffResult(null);
-      setIsEditing(true);
-    }
-  };
+  const handleUndo = () => goToHistory(history.index - 1);
+  const handleRedo = () => goToHistory(history.index + 1);
 
   const handleCompare = useCallback(() => {
     if (!leftHtml.trim() || !rightHtml.trim()) return;
     const result = computeDiff(leftHtml, rightHtml);
     setDiffResult(result);
+    setShowAllChanges(false);
     setIsEditing(false);
     setComparisonIsStale(false);
     setShowSourceEditors(true);
@@ -2659,7 +710,7 @@ const TextCompare = () => {
       left: string;
       right: string;
       expectedDifference: boolean;
-      scenario?: 'word-layout-wrappers' | 'word-paragraphs' | 'excel-identical' | 'excel-cell-change' | 'translator-multiline';
+      scenario?: 'word-layout-wrappers' | 'word-paragraphs' | 'pasted-html' | 'rtf' | 'translator-multiline';
     };
 
     const cases: SelfCheckCase[] = [
@@ -2718,8 +769,17 @@ const TextCompare = () => {
       { name: 'Blank paragraph — extra return', left: 'Alpha\n\nBeta', right: 'Alpha\nBeta', expectedDifference: true },
       { name: 'Word — visual DIV fragments stay one paragraph', left: '', right: '', expectedDifference: false, scenario: 'word-layout-wrappers' },
       { name: 'Word — separate paragraphs remain separate', left: '', right: '', expectedDifference: true, scenario: 'word-paragraphs' },
-      { name: 'Excel — same multi-row, multi-column table', left: '', right: '', expectedDifference: false, scenario: 'excel-identical' },
-      { name: 'Excel — changed cell is detected', left: '', right: '', expectedDifference: true, scenario: 'excel-cell-change' },
+      { name: 'Excel — same multi-row, multi-column table', left: '<table><tr><td>Question 1</td><td>Yes</td></tr><tr><td>Question 2</td><td>No</td></tr></table>', right: '<table><tr><td>Question 1</td><td>Yes</td></tr><tr><td>Question 2</td><td>No</td></tr></table>', expectedDifference: false, scenario: 'pasted-html' },
+      { name: 'Excel — changed cell is detected', left: '<table><tr><td>Question 1</td><td>Yes</td></tr><tr><td>Question 2</td><td>No</td></tr></table>', right: '<table><tr><td>Question 1</td><td>Yes</td></tr><tr><td>Question 2</td><td>N0</td></tr></table>', expectedDifference: true, scenario: 'pasted-html' },
+      { name: 'Excel — bold cell is detected', left: '<table><tr><td style="font-weight:700">Yes</td></tr></table>', right: '<table><tr><td>Yes</td></tr></table>', expectedDifference: true, scenario: 'pasted-html' },
+      { name: 'Word — text around a table is kept', left: '<p>Intro</p><table><tr><td>A</td><td>B</td></tr></table><p>End</p>', right: 'Intro<br>A\tB<br>End', expectedDifference: false, scenario: 'pasted-html' },
+      { name: 'Word — bold set on the paragraph', left: '<p style="font-weight:bold">Heading</p>', right: '<b>Heading</b>', expectedDifference: false, scenario: 'pasted-html' },
+      { name: 'Formatting — bold question mark', left: 'Ready<b>?</b>', right: 'Ready?', expectedDifference: true, scenario: 'pasted-html' },
+      { name: 'Formatting — tag order does not matter', left: '<b><i>Text</i></b>', right: '<em><strong>Text</strong></em>', expectedDifference: false, scenario: 'pasted-html' },
+      { name: 'Web page — list items and headings are lines', left: '<h2>Title</h2><ul><li>One</li><li>Two</li></ul>', right: 'Title<br>One<br>Two', expectedDifference: false, scenario: 'pasted-html' },
+      { name: 'Google Docs — wrapper is not bold', left: '<b style="font-weight:normal"><p>Plain text</p></b>', right: 'Plain text', expectedDifference: false, scenario: 'pasted-html' },
+      { name: 'Links — changed address is detected', left: '<a href="https://a.example/">Open</a>', right: '<a href="https://b.example/">Open</a>', expectedDifference: true, scenario: 'pasted-html' },
+      { name: 'RTF — table cells and rows', left: '{\\rtf1 A\\cell B\\cell\\row C\\cell D\\cell\\row}', right: 'A\tB\nC\tD', expectedDifference: false, scenario: 'rtf' },
       { name: 'Survey translator — identical multiline content', left: 'Question one\nQuestion two\nمرحبا بالعالم', right: 'Question one\nQuestion two\nمرحبا بالعالم', expectedDifference: false, scenario: 'translator-multiline' },
     ];
 
@@ -2739,13 +799,12 @@ const TextCompare = () => {
             mergeDivParagraphFragments: true,
           });
           rightHtml = sanitizeHtml('<p>Question one Question two</p>');
-        } else if (testCase.scenario === 'excel-identical') {
-          const table = '<table><tr><td>Question 1</td><td>Yes</td></tr><tr><td>Question 2</td><td>No</td></tr></table>';
-          leftHtml = excelClipboardHtmlToEditorHtml(table) ?? '';
-          rightHtml = excelClipboardHtmlToEditorHtml(table) ?? '';
-        } else if (testCase.scenario === 'excel-cell-change') {
-          leftHtml = excelClipboardHtmlToEditorHtml('<table><tr><td>Question 1</td><td>Yes</td></tr><tr><td>Question 2</td><td>No</td></tr></table>') ?? '';
-          rightHtml = excelClipboardHtmlToEditorHtml('<table><tr><td>Question 1</td><td>Yes</td></tr><tr><td>Question 2</td><td>N0</td></tr></table>') ?? '';
+        } else if (testCase.scenario === 'pasted-html') {
+          leftHtml = sanitizeHtml(testCase.left);
+          rightHtml = sanitizeHtml(testCase.right);
+        } else if (testCase.scenario === 'rtf') {
+          leftHtml = sanitizeHtml(rtfToHtml(testCase.left));
+          rightHtml = toHtml(testCase.right);
         }
 
         const result = computeDiff(leftHtml, rightHtml);
@@ -2794,8 +853,7 @@ const TextCompare = () => {
     setComparisonIsStale(false);
     setShowSourceEditors(true);
     setFormLabel('');
-    setHistory([{ left: '', right: '' }]);
-    setHistoryIndex(0);
+    setHistory(EMPTY_HISTORY);
     setShowInvisible(false);
   };
 
@@ -2810,12 +868,13 @@ const TextCompare = () => {
     setComparisonIsStale(false);
     setShowSourceEditors(true);
     setShowInvisible(false);
-    setHistory([{ left: item.leftHtml, right: item.rightHtml }]);
-    setHistoryIndex(0);
+    setHistory({ items: [{ left: item.leftHtml, right: item.rightHtml }], index: 0, typing: null });
   };
 
   const handleExportReviewSummary = () => {
-    const quote = (value: string) => '"' + value.replace(/"/g, '""') + '"';
+    // A leading apostrophe stops Excel from running a label such as "=A1" as a formula.
+    const quote = (value: string) =>
+      '"' + value.replace(/^(?=[=+@\t\r-])/, "'").replace(/"/g, '""') + '"';
     const rows = [
       ['Form / SLD ID', 'Language', 'Review result', 'Changed rows', 'Saved at'],
       ...reviewItems.map((item) => {
@@ -2826,13 +885,8 @@ const TextCompare = () => {
       }),
     ];
     const csv = rows.map((row) => row.map(quote).join(',')).join('\r\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'survey-translation-review-summary.csv';
-    anchor.click();
-    URL.revokeObjectURL(url);
+    // The byte order mark tells Excel the file is UTF-8 (Arabic, Chinese, ...).
+    void saveTextFile('survey-translation-review-summary.csv', '\uFEFF' + csv, 'text/csv;charset=utf-8');
   };
 
   const handleClearAll = useCallback(() => {
@@ -2843,9 +897,9 @@ const TextCompare = () => {
     setIsIdentical(false);
     setComparisonIsStale(false);
     setShowSourceEditors(true);
-    setHistory([]);
-    setHistoryIndex(-1);
-  }, []);
+    // Kept as a step, so clearing by mistake can be undone.
+    saveHistory({ left: '', right: '' });
+  }, [saveHistory]);
 
   const handleEditTexts = useCallback(() => {
     setShowSourceEditors((current) => !current);
@@ -2857,20 +911,20 @@ const TextCompare = () => {
     setRightHtml(tmpLeft);
     setDiffResult(null);
     setIsIdentical(false);
-    saveHistory(rightHtml, tmpLeft);
-  }, [leftHtml, rightHtml, history, historyIndex]);
+    saveHistory({ left: rightHtml, right: tmpLeft });
+  }, [leftHtml, rightHtml, saveHistory]);
 
-  const handleLeftHtmlChange = useCallback((newHtml: string) => {
+  const handleLeftHtmlChange = useCallback((newHtml: string, isPaste = false) => {
     setLeftHtml(newHtml);
     if (diffResult) setComparisonIsStale(true);
-    saveHistory(newHtml, rightHtml);
-  }, [rightHtml, history, historyIndex, diffResult]);
+    saveHistory({ left: newHtml, right: rightHtml }, isPaste ? null : 'left');
+  }, [rightHtml, diffResult, saveHistory]);
 
-  const handleRightHtmlChange = useCallback((newHtml: string) => {
+  const handleRightHtmlChange = useCallback((newHtml: string, isPaste = false) => {
     setRightHtml(newHtml);
     if (diffResult) setComparisonIsStale(true);
-    saveHistory(leftHtml, newHtml);
-  }, [leftHtml, history, historyIndex, diffResult]);
+    saveHistory({ left: leftHtml, right: newHtml }, isPaste ? null : 'right');
+  }, [leftHtml, diffResult, saveHistory]);
 
   const handleCopyText = useCallback(async (html: string) => {
     // Use the same canonical parser as comparison and line numbering.
@@ -2910,16 +964,8 @@ const TextCompare = () => {
     }
   }, []);
 
-  const getTextMetrics = (html: string) => {
-    const logicalLines = htmlToLines(html);
-    const plain = logicalLines.map((line) => line.text).join('\n');
-    const graphemes = splitIntoGraphemes(plain).length;
-    return {
-      graphemes,
-      codePoints: Array.from(plain).length,
-      lines: logicalLines.length,
-    };
-  };
+  const leftMetrics = useMemo(() => getTextMetrics(leftHtml), [leftHtml]);
+  const rightMetrics = useMemo(() => getTextMetrics(rightHtml), [rightHtml]);
 
   const buttonBase =
     'inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-40';
@@ -2937,11 +983,12 @@ const TextCompare = () => {
       {lines.map((line, index) => (
         <div
           key={`${side}-${index}`}
+          data-filler={line.lineNumber === null ? '' : undefined}
           className={`flex min-h-[34px] border-b last:border-b-0 ${palette.rowBorder} ${getLineClassName(line.type, side, isDark)} ${line.type === 'line_break_change' && !line.text ? (isDark ? 'bg-emerald-950/30' : 'bg-emerald-50') : ''}`}
           dir="auto"
           style={{ unicodeBidi: 'plaintext' }}
         >
-          <span className={`w-11 shrink-0 border-r px-2 py-1.5 text-right text-[11px] tabular-nums select-none ${palette.diffGutter}`}>
+          <span data-gutter="" className={`w-11 shrink-0 border-r px-2 py-1.5 text-right text-[11px] tabular-nums select-none ${palette.diffGutter}`}>
             {line.lineNumber ?? ''}
           </span>
           <span className="min-w-0 flex-1 px-3 py-1.5 break-words whitespace-pre-wrap leading-6">
@@ -3002,6 +1049,34 @@ const TextCompare = () => {
     );
   };
 
+  const renderChangeList = () => {
+    if (!diffResult || diffResult.explanations.length === 0) return null;
+    const changes = diffResult.explanations;
+    const listed = showAllChanges ? changes : changes.slice(0, MAX_LISTED_CHANGES);
+    return (
+      <details open className={`rounded-2xl border p-4 ${cardSurface}`}>
+        <summary className={`cursor-pointer text-sm font-bold ${labelText}`}>
+          Change list ({changes.length.toLocaleString()})
+        </summary>
+        <ol className="mt-3 flex max-h-[320px] flex-col gap-1.5 overflow-auto">
+          {listed.map((change, index) => (
+            <li key={index} className={`flex gap-3 rounded-lg border px-3 py-2 text-xs ${palette.queueItem}`}>
+              <span className={`w-32 shrink-0 font-semibold ${mutedText}`}>
+                {change.side === 'left' ? 'Original' : 'Changed'} line {change.line}
+              </span>
+              <span className="min-w-0 flex-1 break-words" dir="auto">{change.description}</span>
+            </li>
+          ))}
+        </ol>
+        {changes.length > listed.length && (
+          <Button onPress={() => setShowAllChanges(true)} className={btnSecondary + ' mt-3'}>
+            Show all {changes.length.toLocaleString()} changes
+          </Button>
+        )}
+      </details>
+    );
+  };
+
   const renderChangeLegend = () => {
     if (!diffResult) return null;
     const legendItems = [
@@ -3009,10 +1084,12 @@ const TextCompare = () => {
       ['bg-blue-200', 'Bold change'],
       ['bg-purple-200', 'Italic change'],
       ['bg-cyan-200', 'Underline change'],
+      ['bg-pink-200', 'Strikethrough change'],
+      ['bg-teal-200', 'Link / other formatting'],
       ['bg-orange-300', 'Spacing change'],
       ['bg-emerald-200', 'Line break change'],
-      ['bg-emerald-300', 'Line added'],
-      ['bg-rose-300', 'Line removed'],
+      ['bg-emerald-500', 'Line added'],
+      ['bg-rose-500', 'Line removed'],
     ];
     return (
       <div className={`flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border px-4 py-3 text-xs ${palette.legend}`}>
@@ -3044,7 +1121,7 @@ const TextCompare = () => {
       <div className="mx-auto flex w-full max-w-[1680px] flex-col gap-6 px-4 py-5 sm:px-6 sm:py-7 lg:px-10 lg:py-9">
         <header className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-4">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${palette.logo} text-white shadow-lg shadow-blue-950/30">
+            <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${palette.logo} text-white shadow-lg shadow-blue-950/30`}>
               <Sparkles size={22} strokeWidth={2.2} />
             </div>
             <div>
@@ -3085,7 +1162,7 @@ const TextCompare = () => {
           <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
             <div className="flex flex-wrap items-center gap-2">
               <Button onPress={handleRunUnicodeSelfCheck} className={btnSecondary}>
-                <ShieldCheck size={15} /> Unicode self-check
+                <ShieldCheck size={15} /> Self-check
               </Button>
               <Button onPress={handleCompare} className={btnPrimary} isDisabled={!leftHtml.trim() || !rightHtml.trim()}>
                 <FileText size={16} />
@@ -3110,11 +1187,11 @@ const TextCompare = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <Button onPress={handleUndo} className={btnSecondary} isDisabled={historyIndex <= 0}>
+              <Button onPress={handleUndo} className={btnSecondary} isDisabled={history.index <= 0}>
                 <RotateCcw size={15} />
                 Undo
               </Button>
-              <Button onPress={handleRedo} className={btnSecondary} isDisabled={historyIndex < 0 || historyIndex >= history.length - 1}>
+              <Button onPress={handleRedo} className={btnSecondary} isDisabled={history.index >= history.items.length - 1}>
                 <RotateCw size={15} />
                 Redo
               </Button>
@@ -3130,10 +1207,10 @@ const TextCompare = () => {
           <section className={`rounded-2xl border p-4 ${cardSurface}`}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <p className={`text-sm font-bold ${labelText}`}>Multilingual Unicode self-check</p>
+                <p className={`text-sm font-bold ${labelText}`}>Multilingual text and paste self-check</p>
                 <p className={`mt-1 text-xs ${mutedText}`}>
                   {unicodeSelfTestResults.filter((item) => item.passed).length} of {unicodeSelfTestResults.length} checks passed in this browser.
-                  This verifies character-difference handling, not translation meaning or linguistic quality.
+                  This verifies character, formatting and paste handling, not translation meaning or linguistic quality.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -3307,6 +1384,7 @@ const TextCompare = () => {
                         </div>
                       </div>
                       {renderChangeLegend()}
+                      {renderChangeList()}
                     </section>
         )}
 
@@ -3331,7 +1409,7 @@ const TextCompare = () => {
                               <span className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-black ${isDark ? 'bg-blue-400/10 text-blue-300' : 'bg-blue-50 text-blue-700'}`}>01</span>
                               <div>
                                 <Label className={`block text-sm font-bold ${labelText}`}>Original text</Label>
-                                <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getTextMetrics(leftHtml).graphemes.toLocaleString()} graphemes · {getTextMetrics(leftHtml).codePoints.toLocaleString()} code points · {getTextMetrics(leftHtml).lines.toLocaleString()} lines</p>
+                                <p className={`mt-0.5 text-[11px] ${mutedText}`}>{leftMetrics.graphemes.toLocaleString()} graphemes · {leftMetrics.codePoints.toLocaleString()} code points · {leftMetrics.lines.toLocaleString()} lines</p>
                               </div>
                             </div>
                             <Button onPress={() => void handleCopyText(leftHtml)} className={btnSecondary} isDisabled={!leftHtml}>
@@ -3353,7 +1431,7 @@ const TextCompare = () => {
                               <span className={`flex h-8 w-8 items-center justify-center rounded-xl text-xs font-black ${isDark ? 'bg-emerald-400/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>02</span>
                               <div>
                                 <Label className={`block text-sm font-bold ${labelText}`}>Changed text</Label>
-                                <p className={`mt-0.5 text-[11px] ${mutedText}`}>{getTextMetrics(rightHtml).graphemes.toLocaleString()} graphemes · {getTextMetrics(rightHtml).codePoints.toLocaleString()} code points · {getTextMetrics(rightHtml).lines.toLocaleString()} lines</p>
+                                <p className={`mt-0.5 text-[11px] ${mutedText}`}>{rightMetrics.graphemes.toLocaleString()} graphemes · {rightMetrics.codePoints.toLocaleString()} code points · {rightMetrics.lines.toLocaleString()} lines</p>
                               </div>
                             </div>
                             <Button onPress={() => void handleCopyText(rightHtml)} className={btnSecondary} isDisabled={!rightHtml}>
