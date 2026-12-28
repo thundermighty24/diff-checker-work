@@ -435,7 +435,34 @@ const RichTextEditor = ({
   const initializedRef = useRef(false);
   const pastingRef = useRef(false);
   const [isEmpty, setIsEmpty] = useState(!html);
-  const lineCount = useMemo(() => (html ? Math.max(1, htmlToLines(html).length) : 1), [html]);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const lines = useMemo(() => (html ? htmlToLines(html).map((line) => line.html) : ['']), [html]);
+  const [lineHeights, setLineHeights] = useState<number[]>([]);
+
+  // A long line wraps over several rows, so each number must be as tall as its
+  // line. The heights come from a hidden copy laid out exactly like the editor.
+  useEffect(() => {
+    const editor = editorRef.current;
+    const measure = measureRef.current;
+    if (!editor || !measure) return;
+    measure.innerHTML = lines.map((line) => `<div>${line || '<br>'}</div>`).join('');
+
+    const updateHeights = () => {
+      // clientWidth leaves out the scrollbar, which also narrows the text.
+      measure.style.width = `${editor.clientWidth}px`;
+      const heights = Array.from(measure.children, (row) => row.getBoundingClientRect().height);
+      setLineHeights((current) =>
+        current.length === heights.length && current.every((height, index) => height === heights[index])
+          ? current
+          : heights
+      );
+    };
+    updateHeights();
+    const observer = new ResizeObserver(updateHeights);
+    observer.observe(editor);
+    observer.observe(measure);
+    return () => observer.disconnect();
+  }, [lines]);
 
   const syncGutterScroll = () => {
     if (editorRef.current && gutterRef.current) {
@@ -464,12 +491,21 @@ const RichTextEditor = ({
   const handleInput = useCallback(() => {
     // A paste reports itself once, after the text is in place.
     if (editorRef.current && !pastingRef.current) {
-      const current = editorRef.current.innerHTML;
+      // Newline characters are visible line breaks in the editor, so keep them.
+      const current = editorRef.current.innerHTML.replace(/\r\n?|\n/g, '<br>');
       internalHtmlRef.current = current;
       setIsEmpty(!editorRef.current.textContent?.trim());
       onHtmlChange(current);
     }
   }, [onHtmlChange]);
+
+  // Shift+Enter would insert a bare newline character, which HTML treats as a
+  // space. Make it a real new line, the same as Enter.
+  const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Enter' || !event.shiftKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    document.execCommand('insertParagraph');
+  }, []);
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -545,11 +581,17 @@ const RichTextEditor = ({
     <div className={`relative overflow-hidden rounded-2xl border shadow-inner transition focus-within:ring-2 ${palette.editorFrame}`}>
       <div className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-12 overflow-hidden border-r text-right ${palette.editorGutter}`}>
         <div ref={gutterRef} className="py-5 text-[11px] leading-7 tabular-nums">
-          {Array.from({ length: lineCount }, (_, index) => (
-            <div key={index} className="h-7 px-2">{index + 1}</div>
+          {lines.map((_, index) => (
+            <div key={index} className="min-h-7 px-2" style={{ height: lineHeights[index] }}>{index + 1}</div>
           ))}
         </div>
       </div>
+      <div
+        ref={measureRef}
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute left-0 top-0 h-0 overflow-hidden whitespace-pre-wrap pl-16 pr-5 text-start text-sm leading-7 [&_b]:font-bold [&_i]:italic [&_div]:min-h-7"
+        style={{ unicodeBidi: 'plaintext', tabSize: 4, overflowWrap: 'break-word', lineBreak: 'after-white-space' as 'auto' }}
+      />
       <div
         ref={editorRef}
         contentEditable
@@ -562,6 +604,7 @@ const RichTextEditor = ({
         spellCheck
         className={`min-h-[340px] sm:min-h-[420px] max-h-[62vh] w-full overflow-auto whitespace-pre-wrap py-5 pl-16 pr-5 text-start text-sm leading-7 shadow-inner outline-none transition [&_a]:underline [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline [&_div]:m-0 [&_p]:m-0 [&_div]:min-h-7 [&_p]:min-h-7 ${palette.editorText}`}
         onInput={handleInput}
+        onKeyDown={handleKeyDown}
         onPaste={handlePaste}
         onCopy={(event) => copyDiffCheckerSelection(event, editorRef.current)}
         onScroll={syncGutterScroll}
